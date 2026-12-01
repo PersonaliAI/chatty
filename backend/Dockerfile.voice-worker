@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Builder stage: compiles native extensions (psycopg2, cryptography, livekit) ---
-FROM python:3.11-slim AS builder
+FROM python:3.15-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -25,7 +25,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir --prefix=/install -r voice_agent_cli/requirements-deploy.txt
 
 # --- Runtime stage: minimal runtime libraries, non-root user ---
-FROM python:3.11-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 LABEL org.opencontainers.image.title="chatty-voice-worker" \
       org.opencontainers.image.description="Chatty LiveKit WebRTC real-time voice agent worker" \
