@@ -55,7 +55,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest ruff mypy bandit pip-audit
+          pip install pytest ruff mypy bandit pip-audit livekit-agents==1.8.5 livekit-plugins-google==1.8.5 livekit-plugins-silero==1.8.5
 
       - name: Bytecode compile check
         run: python -m compileall -q main.py app plugins voice_agent_cli
