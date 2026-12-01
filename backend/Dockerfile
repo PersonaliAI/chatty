@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- Builder stage: compiles native extensions (psycopg2, cryptography) ---
-FROM python:3.11-slim AS builder
+FROM python:3.15-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # --- Runtime stage: no compiler toolchain, runs as unprivileged user ---
-FROM python:3.11-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 LABEL org.opencontainers.image.title="chatty-api" \
       org.opencontainers.image.description="Chatty FastAPI backend, RAG engine, omnichannel router, and FastMCP server" \
