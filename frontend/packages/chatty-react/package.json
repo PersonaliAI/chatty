@@ -81,7 +81,7 @@
   "devDependencies": {
     "@livekit/components-react": "^2.9.24",
     "@livekit/components-styles": "^1.2.0",
-    "@tailwindcss/postcss": "^4.3.3",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "emoji-picker-react": "^4.19.1",
