@@ -158,6 +158,10 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/packages/chatty-react/package-lock.json
 
+      - name: Install frontend dependencies (shared by standalone widget IIFE build)
+        working-directory: frontend
+        run: npm ci
+
       - name: Install SDK dependencies
         run: npm ci
 

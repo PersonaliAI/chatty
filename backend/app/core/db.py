@@ -43,7 +43,7 @@ async def run_db(fn: Callable[[], T]) -> T:
     """Run a synchronous supabase-py call in a dedicated I/O worker thread,
     with automatic retry on transient transport disconnects."""
     loop = asyncio.get_running_loop()
-    last_exc = None
+    last_exc: Exception | None = None
     for attempt in range(3):
         try:
             return await loop.run_in_executor(_DB_EXECUTOR, fn)

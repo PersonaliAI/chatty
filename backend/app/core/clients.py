@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 from google import genai
-from supabase import Client, ClientOptions, create_client
+from supabase import ClientOptions, create_client
 
 from app.core.config import (
     GEMINI_API_KEY,
@@ -34,7 +36,7 @@ _supabase_http_client = httpx.Client(
     timeout=httpx.Timeout(30.0, connect=10.0),
 )
 
-supabase: Client = create_client(
+supabase: Any = create_client(
     SUPABASE_URL.strip(),
     SUPABASE_SECRET_KEY.strip(),
     options=ClientOptions(httpx_client=_supabase_http_client),

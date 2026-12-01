@@ -50,6 +50,9 @@ spec:
                 name: {{ include "chatty.configMapName" . }}
             - secretRef:
                 name: {{ include "chatty.secretName" . }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           livenessProbe:
             httpGet:
               path: /
@@ -60,6 +63,9 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.voiceWorker.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
       {{- with .Values.voiceWorker.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

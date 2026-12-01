@@ -55,6 +55,11 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "chatty.configMapName" . }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: next-cache
+              mountPath: /app/.next/cache
           livenessProbe:
             httpGet:
               path: {{ .Values.frontend.probes.liveness.path }}
@@ -73,6 +78,11 @@ spec:
             failureThreshold: {{ .Values.frontend.probes.readiness.failureThreshold }}
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
       {{- with .Values.frontend.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

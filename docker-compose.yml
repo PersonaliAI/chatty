@@ -161,7 +161,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - node -e "fetch('http://127.0.0.1:3000/ping').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - 'node -e ''fetch("http://127.0.0.1:3000/ping").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'''
       interval: 30s
       timeout: 5s
       retries: 5
@@ -192,7 +192,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - node -e "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+        - 'node -e ''fetch("http://127.0.0.1:3000/").then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))'''
       interval: 20s
       timeout: 5s
       retries: 5
