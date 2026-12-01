@@ -28,6 +28,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import ipaddress
 import socket
+from typing import Any
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
@@ -92,7 +93,7 @@ def assert_safe_url(url: str) -> None:
     except socket.gaierror as exc:
         raise UnsafeURLError(f"could not resolve host: {host}") from exc
 
-    resolved_ips = {info[4][0] for info in addrinfo}
+    resolved_ips = {str(info[4][0]) for info in addrinfo}
     if not resolved_ips:
         raise UnsafeURLError(f"could not resolve host: {host}")
     for ip_str in resolved_ips:
@@ -118,7 +119,7 @@ def _resolve_pinned_ip(host: str) -> str:
     except socket.gaierror as exc:
         raise UnsafeURLError(f"could not resolve host: {host}") from exc
 
-    resolved_ips = [info[4][0] for info in addrinfo]
+    resolved_ips = [str(info[4][0]) for info in addrinfo]
     if not resolved_ips:
         raise UnsafeURLError(f"could not resolve host: {host}")
 
@@ -211,7 +212,7 @@ def _is_redirect_response(response: httpx.Response) -> bool:
 
 
 def request(
-    client: httpx.Client, method: str, url: str, **kwargs: object
+    client: httpx.Client, method: str, url: str, **kwargs: Any
 ) -> httpx.Response:
     """Sync SSRF-safe request pinned to a validated public IP.
 
@@ -270,7 +271,7 @@ def request(
 
 
 async def request_async(
-    client: httpx.AsyncClient, method: str, url: str, **kwargs: object
+    client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
 ) -> httpx.Response:
     """Async SSRF-safe request pinned to a validated public IP.
 
@@ -330,7 +331,7 @@ async def request_async(
 
 @asynccontextmanager
 async def stream_async(
-    client: httpx.AsyncClient, method: str, url: str, **kwargs: object
+    client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
 ):
     """Open a streaming request with DNS-pinned SSRF protection and safe manual
     redirect handling (``follow_redirects=False`` always enforced on httpx)."""

@@ -150,7 +150,10 @@ services:
     environment:
       WHATSAPP_DEFAULT_ENGINE: NOWEB
       WAHA_ZIPPER: 1
-      WAHA_API_KEY: ${WAHA_API_KEY:?Set WAHA_API_KEY before enabling the waha profile}
+      # Set a strong WAHA_API_KEY in your root .env before enabling --profile waha.
+      # A non-failing default is used here because Docker Compose evaluates
+      # `${VAR:?}` even when the `waha` profile is inactive.
+      WAHA_API_KEY: ${WAHA_API_KEY:-change-me-set-strong-waha-key}
       WAHA_DASHBOARD_ENABLED: "${WAHA_DASHBOARD_ENABLED:-False}"
       WAHA_SWAGGER_ENABLED: "${WAHA_SWAGGER_ENABLED:-False}"
     security_opt:

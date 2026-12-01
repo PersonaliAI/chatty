@@ -60,6 +60,7 @@ from app.core import ssrf
 from app.core.uploads import read_upload_capped
 from app.adapters.redis_jobs import RedisJobQueue
 from app.services.chatty_quota_service import (
+    OFFLINE_SUBSCRIPTION_INACTIVE_MESSAGE,
     WHITELABEL_PLANS,
     chatty_quota_exceeded,
     check_bot_owner_subscription,

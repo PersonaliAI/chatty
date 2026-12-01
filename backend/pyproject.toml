@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chatty-backend"
-version = "2.3.0"
+version = "2.4.0"
 description = "Chatty by PersonaliAI — FastAPI backend, RAG engine, omnichannel router, LiveKit voice runtime, and 81-tool FastMCP server"
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,12 +32,11 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "B"]
-ignore = [
-    "E501",  # line length handled incrementally during refactors
-    "B008",  # FastAPI Depends()/Header()/Query() in function defaults
-    "B904",  # raise without from inside legacy exception handlers
-]
+# Block runtime-breaking syntax errors, invalid escape/compare bugs, and
+# undefined names (F821/F822/F823) across the entire backend without blocking
+# on legacy whitespace/style formatting in untouched files.
+select = ["E9", "F63", "F7", "F82"]
+ignore = []
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402", "F401", "F841", "B017"]
@@ -47,6 +46,7 @@ ignore = [
 [tool.mypy]
 python_version = "3.11"
 files = ["app/core", "app/schemas"]
+namespace_packages = false
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true

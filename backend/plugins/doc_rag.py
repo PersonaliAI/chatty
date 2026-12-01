@@ -582,11 +582,12 @@ async def index_file(
         return {**doc_row, "status": final_status, "chunk_count": len(rows)}
 
     except Exception as exc:  # noqa: BLE001
+        err_str = str(exc)
         logger.exception("indexing failed for %s", file_id)
         await run_db(lambda: supabase.table("drive_documents").update(
-            {"status": "failed", "error": str(exc)[:500]}
+            {"status": "failed", "error": err_str[:500]}
         ).eq("id", document_id).execute())
-        return {**doc_row, "status": "failed", "error": str(exc)}
+        return {**doc_row, "status": "failed", "error": err_str}
 
 
 async def _extract_text_from_blob(
@@ -732,7 +733,7 @@ async def index_blob(
 
     name = (filename or "untitled").strip() or "untitled"
     ref = external_ref or (
-        "upload-" + hashlib.sha1(f"{name}|{len(data)}".encode()).hexdigest()[:24]
+        "upload-" + hashlib.sha1(f"{name}|{len(data)}".encode(), usedforsecurity=False).hexdigest()[:24]
     )
 
     upsert_payload = {
@@ -865,11 +866,12 @@ async def index_blob(
         return {**doc_row, "status": final_status, "chunk_count": len(rows)}
 
     except Exception as exc:  # noqa: BLE001
+        err_str = str(exc)
         logger.exception("index_blob failed for %s", name)
         await run_db(lambda: supabase.table("drive_documents").update(
-            {"status": "failed", "error": str(exc)[:500]}
+            {"status": "failed", "error": err_str[:500]}
         ).eq("id", document_id).execute())
-        return {**doc_row, "status": "failed", "error": str(exc)}
+        return {**doc_row, "status": "failed", "error": err_str}
 
 
 async def index_folder(

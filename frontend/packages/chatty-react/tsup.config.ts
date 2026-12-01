@@ -4,7 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
-const frontendNodeModules = path.resolve(packageDir, "../../node_modules");
+const frontendNodeModulesCandidate = path.resolve(packageDir, "../../node_modules");
+const reactNodeModules = fs.existsSync(path.join(frontendNodeModulesCandidate, "react"))
+  ? frontendNodeModulesCandidate
+  : path.resolve(packageDir, "node_modules");
 
 export default defineConfig([
   // 1. Standalone IIFE bundle for widget.js Shadow DOM (isolated from npm dist/)
@@ -27,12 +30,12 @@ export default defineConfig([
       options.alias = {
         ...(options.alias ?? {}),
         "@": path.resolve(packageDir, "../../src"),
-        react: path.join(frontendNodeModules, "react"),
-        "react/jsx-runtime": path.join(frontendNodeModules, "react/jsx-runtime.js"),
-        "react/jsx-dev-runtime": path.join(frontendNodeModules, "react/jsx-dev-runtime.js"),
-        "react/compiler-runtime": path.join(frontendNodeModules, "react/compiler-runtime.js"),
-        "react-dom": path.join(frontendNodeModules, "react-dom"),
-        "react-dom/client": path.join(frontendNodeModules, "react-dom/client.js"),
+        react: path.join(reactNodeModules, "react"),
+        "react/jsx-runtime": path.join(reactNodeModules, "react/jsx-runtime.js"),
+        "react/jsx-dev-runtime": path.join(reactNodeModules, "react/jsx-dev-runtime.js"),
+        "react/compiler-runtime": path.join(reactNodeModules, "react/compiler-runtime.js"),
+        "react-dom": path.join(reactNodeModules, "react-dom"),
+        "react-dom/client": path.join(reactNodeModules, "react-dom/client.js"),
       };
     },
     noExternal: [/.*/],

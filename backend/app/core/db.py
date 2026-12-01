@@ -62,3 +62,4 @@ async def run_db(fn: Callable[[], T]) -> T:
             raise
     if last_exc:
         raise last_exc
+    raise RuntimeError("run_db exhausted retries without a result")

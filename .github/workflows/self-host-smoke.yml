@@ -53,6 +53,7 @@ jobs:
           NEXT_PUBLIC_DEPLOYMENT_PROFILE=managed_supabase
           BACKEND_PORT=18000
           FRONTEND_PORT=13000
+          WAHA_API_KEY=ci-unused-waha-profile-key
           EOF
           cat > backend/.env <<'EOF'
           DEPLOYMENT_PROFILE=managed_supabase

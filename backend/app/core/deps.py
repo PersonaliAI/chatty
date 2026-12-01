@@ -185,7 +185,7 @@ async def require_user(
 async def require_active_user(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     """Dependency that ensures the authenticated user has an active 14-day trial or paid subscription."""
     from app.services.chatty_quota_service import check_bot_owner_subscription
-    sub = await check_bot_owner_subscription(user, user.get("auth_user_id"))
+    sub = await check_bot_owner_subscription(user, str(user.get("auth_user_id") or ""))
     if not sub.get("is_active"):
         raise HTTPException(
             status_code=402,
