@@ -5,7 +5,7 @@ livekit-agents[google,openai,deepgram,cartesia,elevenlabs,anthropic,assemblyai,f
 # Realtime model plugins documented by LiveKit Agents. These remain optional at
 # runtime and are lazy-imported by providers.py.
 livekit-plugins-aws[realtime]==1.8.5
-livekit-plugins-azure[realtime]==1.8.5
+livekit-plugins-azure[realtime]==1.9.0
 livekit-plugins-nvidia[personaplex]==1.8.5
 livekit-plugins-phonic==1.8.5
 livekit-plugins-ultravox==1.8.5
