@@ -52,14 +52,25 @@ def verify_function_secret(secret: Optional[str], configured_secret: str) -> Non
 
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
-    """Echo or generate an X-Request-ID on every request/response."""
+    """Echo or generate an X-Request-ID on every request/response and propagate via ContextVar."""
 
     async def dispatch(self, request: Request, call_next):
-        req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        from app.core.logging_config import request_id_var
+
+        raw_id = (request.headers.get("x-request-id") or "").strip()
+        # Bound and sanitize caller-supplied request IDs to prevent header/log injection
+        if raw_id and len(raw_id) <= 128 and all(32 <= ord(c) < 127 for c in raw_id):
+            req_id = raw_id
+        else:
+            req_id = str(uuid.uuid4())
         request.state.request_id = req_id
-        response = await call_next(request)
-        response.headers["x-request-id"] = req_id
-        return response
+        ctx_token = request_id_var.set(req_id)
+        try:
+            response = await call_next(request)
+            response.headers["x-request-id"] = req_id
+            return response
+        finally:
+            request_id_var.reset(ctx_token)
 
 
 # ---------------------------------------------------------------------------

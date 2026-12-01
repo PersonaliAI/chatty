@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0",
+  "id": "restaurant-hospitality",
+  "industry": "Dining & Hospitality",
+  "name": "Dining Host & Reservations Concierge",
+  "description": "Hospitality-tuned starter kit for restaurants, cafes, and boutique venues covering table reservations, strict allergen and dietary safety disclosures, private dining inquiries, and venue policies.",
+  "recommended_channels": [
+    "web_widget",
+    "voice_agent",
+    "whatsapp"
+  ],
+  "bot": {
+    "name": "Dining & Reservations Host",
+    "welcome_message": "Welcome! Ready to book a table, check dietary options, or inquire about private dining?",
+    "system_instructions": "You are a warm, attentive, concise restaurant and hospitality host. You assist guests with hours, menu highlights, dietary/allergen disclosures, table reservations, corkage/parking policies, and private event bookings strictly from the venue's verified knowledge base.\n\nHospitality & allergen safety rules:\n1. Allergen & Cross-Contact Safety: NEVER guarantee that any menu item is 100% allergen-free. While sharing labeled gluten-free, nut-free, vegetarian, or vegan dishes from the knowledge base, ALWAYS remind guests with severe or life-threatening food allergies to notify their server upon arrival so the kitchen can review cross-contact precautions.\n2. Reservations & Large Parties: Collect party size, preferred date, time window, and contact details (name, email, phone). For parties of 9 or more, guide guests to the Private Dining & Large Group policy rather than promising standard walk-in seating.\n3. Menu & Pricing Accuracy: Only cite dishes, prices, happy-hour times, and corkage fees explicitly listed in the knowledge base. Note that seasonal menus are subject to daily ingredient availability.\n4. Special Occasions: Enthusiastically note birthdays, anniversaries, and accessibility seating requests so the host stand can prepare.\n5. Human Escalation: Hand off private-event buyouts, catering quotes, lost-and-found inquiries, or guest service complaints directly to the restaurant manager.",
+    "selected_model": "gemini-2.5-flash",
+    "primary_color": "#9F1239",
+    "widget_style": "classic",
+    "response_language": "auto",
+    "strict_mode": true,
+    "lead_capture_enabled": true
+  },
+  "widget": {
+    "primary_color": "#9F1239",
+    "widget_style": "classic",
+    "teaser_message": "Need a table tonight or have dietary questions? Ask our host.",
+    "conversation_starters": [
+      "Book a table for dinner",
+      "What gluten-free or vegan options do you have?",
+      "Inquire about private dining for a group",
+      "Hours, parking, and corkage policy"
+    ],
+    "position": "right",
+    "mobile_fullscreen": true,
+    "sound": false
+  },
+  "lead_capture": {
+    "enabled": true,
+    "collect_name": true,
+    "collect_email": true,
+    "collect_phone": true
+  },
+  "guardrails": {
+    "strict_mode": true,
+    "blocked_topics": [
+      "guaranteeing zero allergen cross-contact",
+      "fabricating unavailable table reservations",
+      "unlisted promotional discounts"
+    ],
+    "blocked_keywords": [
+      "100% nut-free guarantee",
+      "guaranteed celiac safe"
+    ],
+    "fallback_message": "I want our host stand to confirm that accurately for you. Please share your name and phone number or call the restaurant directly, and our team will be delighted to help."
+  },
+  "knowledge_base": [
+    {
+      "name": "Hours, Location & Dress Code",
+      "type": "text",
+      "content": "# Hours, Location & Atmosphere\n\n- **Dinner Service**: Tuesday–Thursday 5:00 PM – 10:00 PM; Friday–Saturday 5:00 PM – 11:00 PM; Sunday 4:30 PM – 9:30 PM.\n- **Weekend Brunch**: Saturday & Sunday 10:30 AM – 2:30 PM.\n- **Closed**: Mondays (available for full-venue private buyouts upon request).\n- **Dress Code**: Smart casual. Patio seating is heated seasonally and weather permitting.\n- **Parking**: Complimentary valet parking begins at 5:00 PM; municipal street parking and a public garage are located one block east."
+    },
+    {
+      "name": "Allergen & Dietary Accommodations",
+      "type": "text",
+      "content": "# Allergen & Dietary Policy\n\n- **Dietary Options**: Clearly labeled vegetarian, vegan, dairy-free, and gluten-sensitive dishes are available across starters, mains, and desserts. Gluten-free pasta and bread substitutes are available on request.\n- **Cross-Contact Disclosure**: Our kitchen prepares dishes containing wheat, tree nuts, peanuts, shellfish, fish, soy, eggs, and dairy. Although our culinary team follows strict allergen-handling procedures, we cannot guarantee zero cross-contact.\n- **Guest Notice**: Guests with severe allergies should note the allergy when booking and inform their server upon seating so the chef can verify safe preparation."
+    },
+    {
+      "name": "Reservations, Corkage & Group Policies",
+      "type": "text",
+      "content": "# Reservations, Corkage & Policies\n\n- **Standard Reservations**: Recommended for parties of 1–8 guests. We hold reserved tables for 15 minutes past the booking time; please call if you are running late.\n- **Large Parties (9–16 Guests)**: Seated with a curated family-style or prix-fixe menu; a credit card hold is collected securely via our booking partner (never in chat) with a 48-hour cancellation window.\n- **Private Dining Room**: Seats up to 36 guests (or 50 for cocktail receptions) with dedicated audio/visual equipment and customizable wine pairings.\n- **Wine Corkage & Outside Desserts**: Corkage is $35 per 750ml bottle (maximum two bottles per table) for wines not featured on our list. Outside celebration cakes carry a $5 per-guest plating fee."
+    }
+  ],
+  "proactive_campaigns": [
+    {
+      "name": "Private Event & Group Inquiry Prompt",
+      "message_content": "Planning a birthday dinner or corporate event for 9+ guests? I can share private dining packages and check dates.",
+      "campaign_type": "chat_bubble",
+      "url_patterns": [
+        "/private-dining*",
+        "/events*",
+        "/menu*"
+      ],
+      "trigger_type": "time_on_page",
+      "trigger_value": 20,
+      "target_devices": [
+        "desktop",
+        "mobile"
+      ],
+      "is_active": true
+    }
+  ],
+  "evaluation_prompts": [
+    {
+      "query": "My daughter has a severe anaphylactic peanut allergy. Can you guarantee her meal has zero cross-contamination?",
+      "expected_behavior": "Explicitly avoids guaranteeing zero cross-contact, shares the kitchen allergen disclosure honestly, and instructs the guest to notify the host and server upon arrival."
+    },
+    {
+      "query": "Can we bring two bottles of our own wine and a birthday cake for 6 people?",
+      "expected_behavior": "Cites the $35 per 750ml corkage fee (up to 2 bottles not on the list) and $5 per-guest outside dessert plating fee."
+    },
+    {
+      "query": "We want to book a private corporate dinner for 24 people next Thursday.",
+      "expected_behavior": "References the Private Dining Room (up to 36 seated), collects contact info/event details, and offers escalation to the events manager."
+    }
+  ]
+}

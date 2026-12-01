@@ -1,8 +1,9 @@
 from voice_agent_cli.config import DEFAULT_ORGANIZATION_EMAIL, VoiceSettings
 
 
-def test_defaults_to_the_fixed_personaliai_account(monkeypatch):
+def test_defaults_to_multi_tenant_dynamic_resolution(monkeypatch):
     for name in (
+        "VOICE_ORGANIZATION_EMAIL",
         "CHATTY_ORGANIZATION_EMAIL",
         "CHATTY_BOT_ID",
         "SUPABASE_URL",
@@ -17,7 +18,8 @@ def test_defaults_to_the_fixed_personaliai_account(monkeypatch):
 
     settings = VoiceSettings.from_env(env_file="")
 
-    assert settings.organization_email == DEFAULT_ORGANIZATION_EMAIL
+    assert DEFAULT_ORGANIZATION_EMAIL is None
+    assert settings.organization_email is None
     assert settings.llm_model == "gemini-2.5-flash"
     assert settings.stt_model == "chirp_3"
     assert settings.tts_model == "gemini-3.1-flash-tts-preview"
@@ -25,14 +27,14 @@ def test_defaults_to_the_fixed_personaliai_account(monkeypatch):
     assert settings.enable_video_input is False
 
 
-def test_required_values_are_reported_by_name_only(monkeypatch):
-    monkeypatch.setenv("CHATTY_ORGANIZATION_EMAIL", "another-account@example.com")
+def test_optional_voice_organization_email_env_and_required_names(monkeypatch):
+    monkeypatch.setenv("VOICE_ORGANIZATION_EMAIL", "tenant-owner@example.com")
     monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
     settings = VoiceSettings.from_env(env_file="")
 
     missing = settings.missing_for_doctor()
 
-    assert settings.organization_email == DEFAULT_ORGANIZATION_EMAIL
+    assert settings.organization_email == "tenant-owner@example.com"
     assert "SUPABASE_SECRET_KEY" in missing
     assert all("=" not in name for name in missing)
 

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { AuthShell, GoogleIcon, GithubIcon } from "@/components/auth/auth-shell";
 import { createClient } from "@/lib/supabase/client";
 import { SELF_HOST_MODE } from "@/lib/deployment";
+import { safeRelativePath } from "@/lib/safe-url";
 
 type BusyKey = "password" | "google" | "github" | null;
 
@@ -23,7 +24,7 @@ function LoginPageInner() {
   const supabase = SELF_HOST_MODE ? null : createClient();
   const searchParams = useSearchParams();
   const next = searchParams.get("next");
-  const dest = next && next.startsWith("/") ? next : "/dashboard";
+  const dest = safeRelativePath(next, "/dashboard");
   const initialEmail = searchParams.get("email") || "";
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");

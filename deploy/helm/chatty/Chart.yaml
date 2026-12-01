@@ -1,0 +1,22 @@
+apiVersion: v2
+name: chatty
+description: Enterprise Helm chart for Chatty by PersonaliAI (FastAPI backend, Next.js frontend, automation workers, and LiveKit voice worker)
+type: application
+version: 0.2.0
+appVersion: "2.4.0"
+home: https://chatty.personaliai.com
+icon: https://raw.githubusercontent.com/PersonaliAI/chatty/main/backend/assets/chatty-icon.png
+keywords:
+  - ai
+  - chatbot
+  - customer-support
+  - rag
+  - mcp
+  - livekit
+  - fastapi
+  - nextjs
+sources:
+  - https://github.com/PersonaliAI/chatty
+maintainers:
+  - name: PersonaliAI Infrastructure Team
+    url: https://github.com/PersonaliAI/chatty

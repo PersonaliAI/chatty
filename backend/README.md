@@ -2,88 +2,69 @@
 
 <img src="assets/chatty-icon.png" alt="Chatty" width="88" /> <img src="assets/readme-icon.png" alt="Chatty" width="88" />
 
-# Chatty by PersonaliAI - Backend
+# Chatty by PersonaliAI — Backend
 
-**FastAPI backend for Chatty - chat/RAG/bookings/channels, LiveKit Voice Agent, and MCP Server.**
+**FastAPI backend for Chatty — RAG/pgvector chat, 7-channel omnichannel hub, WooCommerce/WordPress sync, LiveKit Voice Agent, and 81-tool FastMCP Server.**
 
 </div>
 
 ---
 
-This is the backend service powering Chatty. The public, open-source repository lives at [PersonaliAI/chatty](https://github.com/PersonaliAI/chatty).
+This is the backend service powering Chatty inside the canonical [`PersonaliAI/chatty`](https://github.com/PersonaliAI/chatty) repository. For complete platform documentation, visit [docs.chatty.personaliai.com](https://docs.chatty.personaliai.com) or see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## Architecture & Directory Structure
 
-```
-main.py             FastAPI application entrypoint & ASGI mounting
+```text
+main.py               FastAPI application entrypoint, probes (/health, /ready, /health/deep, /metrics)
+pyproject.toml        Ruff, Mypy, Bandit, and Pytest configuration
 app/
-├── routers/        FastAPI routers: chat, bots, voice, mcp, oauth, analytics, etc.
-│   ├── voice.py    LiveKit token minting, room isolation, voice config, & session reset
-│   └── mcp.py      Model Context Protocol server (58+ tools, resources, prompts)
-├── services/       Core business logic & MCP services:
+├── routers/          FastAPI routers (widget, admin, bots, voice, mcp, oauth, webhooks, woocommerce, wordpress, ...)
+│   ├── voice.py      LiveKit token minting, room isolation, voice config, & session reset
+│   └── mcp.py        Model Context Protocol server (81 FastMCP tools, resources, prompts)
+├── services/         Core business logic, omnichannel adapters, multimodal & commerce services
+│   ├── omnichannel/  Unified 7-channel pipeline & channel adapters (WhatsApp, Messenger, IG, TikTok, TG, SMS, Email)
 │   ├── mcp_voice_service.py   Voice agent configuration, status audit, & embed generation
 │   ├── bots_service.py        Bot CRUD, settings, and design
-│   └── multimodal_service.py  Product catalog & visual search
-├── schemas/        Pydantic data contracts (voice, bots, widget, campaigns)
-└── core/           Auth, OAuth 2.0 PKCE, Supabase DB pool, AES-128 secret encryption
-plugins/            Google/Microsoft calendar integrations, RAG pgvector, widget orchestration
-voice_agent_cli/    LiveKit voice agent worker & local development runtime CLI
-tests/              pytest test suite
-supabase/           Database schema and migrations
+│   ├── pii_service.py         Real-time DLP / PII redaction (cards, SSNs, tokens, IBANs)
+│   └── woocommerce_service.py WooCommerce bidirectional catalog sync & order lookup
+├── workers/          Durable Redis Streams workers (webhook_worker, campaign_scheduler, event_log_worker)
+├── schemas/          Pydantic v2 request/response contracts
+└── core/             JWKS Auth, OAuth 2.0 PKCE (chat/read/write/admin), SSRF DNS pinning,
+                      AES-256-GCM (v2:) + legacy Fernet secret encryption, metrics & health probes
+plugins/              Google/Microsoft/Zoom integrations, RAG pgvector, multi-LLM providers, widget brain
+voice_agent_cli/      LiveKit voice agent worker & unit tests
+tests/                pytest unit, security, and claims-register verification suite
+supabase/migrations/  133 ordered idempotent SQL migrations
+scripts/              apply_migrations.py, replay_dead_letter.py, operational CLI tools
 ```
 
 ---
 
-## 🎙️ LiveKit Voice Agent Integration
+## Security & Encryption Highlights
 
-Chatty features an enterprise-grade, low-latency voice agent built on [LiveKit WebRTC](https://livekit.io):
-
-### Endpoints (`app/routers/voice.py`)
-
-- `POST /api/widget/voice/token`: Mints a short-lived, tenant-isolated LiveKit participant JWT. Never exposes LiveKit API keys or provider BYOK secrets.
-- `GET /api/bots/{bot_id}/voice`: Retrieves bot voice studio configuration (pipeline vs. realtime mode, STT/LLM/TTS models, visualizers, and BYOK key status).
-- `PUT /api/bots/{bot_id}/voice`: Updates voice configuration, provider models, and encrypts API keys at rest with AES-128.
-- `POST /api/widget/voice/reset`: Clears conversation memory in the database and updates session nonces for clean reconnects without echo or historical context carry-over.
-
-### Voice Modes
-
-1. **Modular Pipeline Mode**:
-   - **STT**: Google Chirp, Deepgram Nova-3, OpenAI Whisper, Cartesia, Soniox, AssemblyAI.
-   - **LLM**: Gemini 2.5 Flash, Claude 3.5 Sonnet, GPT-4o-mini, OpenRouter.
-   - **TTS**: Google Gemini TTS, Cartesia Sonic, Deepgram Aura, ElevenLabs, OpenAI Audio, Fish Audio.
-2. **Multimodal Realtime Mode**:
-   - End-to-end low-latency direct audio with Gemini Live 2.5 Flash Native Audio, OpenAI Realtime (GPT-4o Realtime), Azure OpenAI, and Ultravox.
-
-### 5 Reactive Audio Visualizers
-
-The frontend and embedded widget support 5 distinct visual audio representations:
-- `wave`: Classic fluid frequency wave.
-- `bar`: Dynamic frequency spectrum bars.
-- `grid`: Matrix dot grid reacting to voice energy.
-- `radial`: Expanding circular pulse.
-- `aura`: Glowing atmospheric aura with expression pitch reactivity.
+- **Encryption at Rest (`app/core/crypto.py`)**: Encrypts all new BYOK LLM keys, OAuth tokens, and omnichannel/WAHA secrets with authenticated **AES-256-GCM** (`v2:` envelope) using a 256-bit key derived from `BYOK_ENCRYPTION_KEY`. Legacy Fernet (`gAAAA`) envelopes decrypt transparently, and zero-downtime key rotation is supported via `BYOK_ENCRYPTION_PREVIOUS_KEYS`.
+- **Anti-SSRF IP Pinning (`app/core/ssrf.py`)**: All crawlers, Flow Builder webhook actions, and outbound webhooks validate DNS pre-flight, reject RFC 1918/loopback/link-local/metadata IPs, and pin the TCP socket to the validated address.
+- **OAuth 2.0 PKCE & API Keys (`app/core/oauth.py`, `app/core/security.py`)**: Unified `chat`, `read`, `write`, `admin` scopes; SHA-256 hashed tokens; constant-time digest verification.
+- **Health Probes & Prometheus Metrics (`main.py`, `app/routers/public_api.py`)**:
+  - `GET /health` / `GET /health/live` — lightweight liveness probe
+  - `GET /ready` / `GET /readyz` / `GET /health/ready` — dependency-aware readiness probe (HTTP 200 / 503)
+  - `GET /health/deep` — deep diagnostics protected by `X-Function-Secret`
+  - `GET /metrics` — Prometheus text exposition (optionally gated by `METRICS_TOKEN`)
 
 ---
 
-## 🤖 MCP (Model Context Protocol) Server
+## LiveKit Voice Agent Integration
 
-Chatty mounts a full MCP server at `/mcp` supporting OAuth 2.0 PKCE authentication.
-
-### Voice Agent MCP Tools (`app/services/mcp_voice_service.py`)
-
-- `get_voice_agent_config(bot_id: str)`: Inspect current voice configuration, active models, visualizers, and provider key readiness.
-- `configure_voice_agent(...)`: Enable/disable voice, set voice modes, update welcome message, change audio visualizers, and configure BYOK provider keys.
-- `get_voice_agent_embed_code(bot_id: str, framework: str, display: str)`: Generate embed snippets for HTML `<script>`, React SDK, iOS, Android, Flutter, and React Native.
-- **Resource** `chatty://bots/{bot_id}/voice-config`: Real-time configuration snapshot for AI assistants.
-- **Prompt** `setup-voice-agent`: Pre-configured autonomous workflow for configuring and deploying voice agents.
+- `POST /api/widget/voice/token` — mints short-lived, tenant-isolated LiveKit participant JWTs without exposing provider secrets.
+- `GET /api/bots/{bot_id}/voice` & `PUT /api/bots/{bot_id}/voice` — manages pipeline vs. realtime modes, STT/LLM/TTS providers, 5 reactive visualizers (`wave`, `bar`, `grid`, `radial`, `aura`), and AES-256-GCM encrypted BYOK voice keys.
+- `POST /api/widget/voice/reset` — clears session context and rotates room nonces for clean reconnects.
+- Container image: `Dockerfile.voice-worker` (non-root `appuser`, pre-fetched Silero VAD & LiveKit turn-detector assets, built-in `HEALTHCHECK`).
 
 ---
 
-## Ecommerce and omnichannel RAG
+## FastMCP Server (81 Tools)
 
-Chatty includes a provider-neutral multimodal catalog layer. Product text and images are indexed in pgvector; an uploaded product photo is analyzed by the vision model and matched against the bot's catalog. Grounded responses can include price, stock, variants, product images, and direct checkout links.
-
-WooCommerce connects through its scoped REST API keys or the official `wc-auth/v1/authorize` flow, performs an initial paginated sync, and stays fresh through signed product webhooks. The same assistant path is available through Meta WhatsApp Cloud API for text, images, documents, and voice notes.
+Mounted at `/mcp` with OAuth 2.0 PKCE (`chat`, `read`, `write`, `admin` scopes) and API key authentication (`chatty_sk_*`). Exposes **81 verified `@mcp.tool()` tools** across 13 functional categories, live resources (`chatty://bots/{bot_id}/voice-config`, `chatty://dashboard/screenshots`), and guided workflows (`setup-voice-agent`, `audit-and-optimize-bot`, `build-bot-from-brand`).
 
 ---
 
@@ -92,15 +73,28 @@ WooCommerce connects through its scoped REST API keys or the official `wc-auth/v
 ```bash
 cd backend
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt pytest ruff mypy bandit pip-audit
+cp .env.example .env       # Fill in SUPABASE_*, GEMINI_API_KEY, FUNCTION_SECRET, BYOK_ENCRYPTION_KEY
 uvicorn main:app --reload --port 8000
+```
+
+Apply database migrations (idempotent):
+
+```bash
+python scripts/apply_migrations.py "postgresql://postgres:YOUR_PASSWORD@YOUR_HOST:5432/postgres"
 ```
 
 ---
 
-## Testing & CI
+## Testing, Linting & Security Verification
 
 ```bash
-pytest tests/ -v
+python -m compileall -q main.py app plugins voice_agent_cli
+ruff check main.py app plugins voice_agent_cli
+mypy --config-file pyproject.toml
+bandit -c pyproject.toml -r main.py app plugins
+BYOK_ENCRYPTION_KEY="kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=" \
+  python -m pytest tests/ voice_agent_cli/tests/ -q
+pip-audit -r requirements.txt
 ```

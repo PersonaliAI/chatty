@@ -5,7 +5,7 @@
 .env.*.local
 env.yaml
 
-# Node
+# Node & Frontend build artifacts
 node_modules/
 frontend/.next/
 .next/
@@ -13,12 +13,18 @@ flow-builder/.next/
 frontend/out/
 frontend/*.tsbuildinfo
 test-results/
+playwright-report/
+.e2e-artifact-*
+*.tgz
 npm-debug.log*
 
-# Python
+# Python & caches
 __pycache__/
 *.pyc
-backend/.venv/
+.*_cache/
+.coverage
+htmlcov/
+backend/.venv*/
 backend/venv/
 # The modular voice agent is production source; exclude only local runtime
 # credentials and generated artifacts.
@@ -38,6 +44,7 @@ backend/supabase/.temp/
 .DS_Store
 Thumbs.db
 firebase-debug.log
+
 # Google Cloud service-account credentials (never commit)
 *service-account*.json
 *-service-account*.json
@@ -49,9 +56,8 @@ gcp-key.json
 # Scratch files and temporary scripts
 scratch_*
 *.tmp
-sync_doneas_bot.py
+sync_*_bot.py
 format_articles_via_mcp.mjs
 
 # Private internal admin panel
 chatty-admin/
-

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 from dotenv import load_dotenv
@@ -49,7 +50,19 @@ MODEL_NAME = (
     or "gemma-4-31b-it"
 )
 
-FUNCTION_SECRET = os.environ.get("FUNCTION_SECRET", "")
+FUNCTION_SECRET = os.environ.get("FUNCTION_SECRET", "").strip()
+_INITIAL_FUNCTION_SECRET = FUNCTION_SECRET
+
+
+def require_function_secret() -> str:
+    """Return FUNCTION_SECRET or fail closed with RuntimeError when unset/empty."""
+    if FUNCTION_SECRET != _INITIAL_FUNCTION_SECRET:
+        secret = (FUNCTION_SECRET or "").strip()
+    else:
+        secret = os.environ.get("FUNCTION_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("FUNCTION_SECRET must be set")
+    return secret
 # Hosted Chatty enforces the plan credit caps. A self-hosted operator that
 # supplies its own model accounts can disable only that platform gate; usage
 # telemetry and analytics remain enabled either way.
@@ -95,9 +108,10 @@ OAUTH_DCR_ALLOWED_REDIRECT_HOSTS = {
     for host in os.environ.get("OAUTH_DCR_ALLOWED_REDIRECT_HOSTS", "").split(",")
     if host.strip()
 }
-FLOW_BUILDER_URL = os.environ.get("FLOW_BUILDER_URL", "https://flow.personaliai.com")
-FLOW_BUILDER_HOSTED_URL = "https://chatty-flow-builder--personaliai.us-central1.hosted.app"
+FLOW_BUILDER_URL = os.environ.get("FLOW_BUILDER_URL", "").strip()
 
+# CORS origins are explicitly operator-configured via ALLOWED_ORIGINS; no
+# vendor-hosted URLs are silently injected.
 ALLOWED_ORIGINS = [
     o.strip()
     for o in os.environ.get(
@@ -106,10 +120,6 @@ ALLOWED_ORIGINS = [
     ).split(",")
     if o.strip()
 ]
-if FLOW_BUILDER_URL not in ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS.append(FLOW_BUILDER_URL)
-if FLOW_BUILDER_HOSTED_URL not in ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS.append(FLOW_BUILDER_HOSTED_URL)
 
 # Lemon Squeezy variant_id → plan name. Prefer dedicated env vars, then fall back
 # to a comma-separated LEMON_VARIANT_PLANS list.
@@ -135,16 +145,23 @@ for _v in os.environ.get("LEMON_VARIANT_PLANS", "").split(","):
         _k, _p = _v.strip().split(":", 1)
         LEMON_VARIANT_TO_PLAN[_k] = _p
 
-# Polar.sh product_id → plan name mapping (pre-seeded with live PersonaliAI Polar product IDs).
-POLAR_PRODUCT_TO_PLAN: dict[str, str] = {
-    "979dfddc-ba2d-4034-8a4a-a2d7be837df0": "chatty_hobby",
-    "63deceb8-4708-41f7-bdd0-4f9c477777b2": "chatty_hobby",
-    "44a3e476-d17e-47ad-abb7-34b36d6fb398": "chatty_standard",
-    "2bf68bd0-1ca3-489d-ad2f-62015bcb4bab": "chatty_standard",
-    "65c1d174-3c79-4c5c-89fb-c22776c246e7": "chatty_business",
-    "bfbcb1bc-a50c-4806-b187-9e427032a6ca": "chatty_business",
-}
+# Polar.sh product_id → plan name mapping (loaded strictly from environment;
+# defaults to empty dict so self-hosted deployments never inherit vendor UUIDs).
+POLAR_PRODUCT_TO_PLAN: dict[str, str] = {}
+_polar_json = os.environ.get("POLAR_PRODUCT_TO_PLAN_JSON", "").strip()
+if _polar_json:
+    try:
+        _parsed_polar = json.loads(_polar_json)
+        if isinstance(_parsed_polar, dict):
+            for _k, _v in _parsed_polar.items():
+                if str(_k).strip() and str(_v).strip():
+                    POLAR_PRODUCT_TO_PLAN[str(_k).strip()] = str(_v).strip()
+    except ValueError:
+        pass
 for _env_key, _plan in (
+    ("POLAR_PRODUCT_STARTER", "chatty_hobby"),
+    ("POLAR_PRODUCT_GROWTH", "chatty_standard"),
+    ("POLAR_PRODUCT_BUSINESS", "chatty_business"),
     ("POLAR_PRODUCT_BASIC", "basic"),
     ("POLAR_PRODUCT_PRO", "pro"),
     ("POLAR_PRODUCT_EXECUTIVE", "executive"),
@@ -156,12 +173,13 @@ for _env_key, _plan in (
     ("POLAR_PRODUCT_CHATTY_BUSINESS_YEARLY", "chatty_business"),
 ):
     _val = os.environ.get(_env_key)
-    if _val:
+    if _val and _val.strip():
         POLAR_PRODUCT_TO_PLAN[_val.strip()] = _plan
 for _v in os.environ.get("POLAR_PRODUCT_PLANS", "").split(","):
     if ":" in _v:
         _k, _p = _v.strip().split(":", 1)
-        POLAR_PRODUCT_TO_PLAN[_k] = _p
+        if _k.strip() and _p.strip():
+            POLAR_PRODUCT_TO_PLAN[_k.strip()] = _p.strip()
 
 def _normalized_api_key(name: str) -> str:
     """Accept pasted trailing whitespace, reject embedded header controls."""
@@ -210,9 +228,9 @@ SENTRY_TRACES_SAMPLE_RATE = float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0
 
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 
-# Admin / billing bypass emails (comma-separated, e.g. "admin@example.com,owner@domain.com")
-ADMIN_BYPASS_EMAILS = {
+# Admin / billing bypass emails (comma-separated, opt-in via env; empty by default)
+ADMIN_BYPASS_EMAILS: set[str] = {
     e.strip().lower()
-    for e in os.environ.get("ADMIN_BYPASS_EMAILS", "personaliai.com@gmail.com,damayanthakat@gmail.com").split(",")
+    for e in os.environ.get("ADMIN_BYPASS_EMAILS", "").split(",")
     if e.strip()
 }

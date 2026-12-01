@@ -1,18 +1,26 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { resolvePublicOrigin } from '@/lib/safe-url'
 
-function publicOrigin(request: NextRequest): string {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL
-  if (configured) return configured.replace(/\/$/, '')
-  const proto = request.headers.get('x-forwarded-proto') ?? 'https'
-  const host =
-    request.headers.get('x-forwarded-host') ??
-    request.headers.get('host') ??
-    request.nextUrl.host
-  return `${proto}://${host}`
+// NOTE: '/reset-password' is intentionally NOT in AUTH_PAGES because Supabase
+// establishes a recovery session before the user submits their new password.
+const AUTH_PAGES = ['/login', '/signup', '/forgot-password']
+
+const PROTECTED_ROUTE_PREFIXES = [
+  '/dashboard',
+  '/flow',
+  '/onboarding',
+  '/affiliate',
+  '/checkout',
+  '/claim/generate',
+  '/oauth/consent',
+]
+
+export function isProtectedAppRoute(pathname: string): boolean {
+  return PROTECTED_ROUTE_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  )
 }
-
-const AUTH_PAGES = ['/login', '/signup', '/forgot-password', '/reset-password']
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request })
@@ -39,23 +47,21 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  const origin = publicOrigin(request)
+  const origin = resolvePublicOrigin(request.headers, request.url)
   const path = request.nextUrl.pathname
 
-  // Protect /dashboard
-  if (!user && path.startsWith('/dashboard')) {
-    return NextResponse.redirect(`${origin}/login`)
+  // Protect authenticated app routes without blocking public /claim/[token],
+  // /embed/*, /kb/*, or marketing /affiliates pages.
+  if (!user && isProtectedAppRoute(path)) {
+    const nextTarget = `${path}${request.nextUrl.search}`
+    return NextResponse.redirect(`${origin}/login?next=${encodeURIComponent(nextTarget)}`)
   }
 
-  // Don't show signed-in users the auth pages - unless they're in the middle
-  // of password recovery (handled inside /reset-password).
+  // Don't show signed-in users the login/signup/forgot-password pages.
+  // Recovery sessions on /reset-password are allowed to render the reset form.
   if (user && AUTH_PAGES.includes(path)) {
     return NextResponse.redirect(`${origin}/dashboard`)
   }
-
-  // NOTE: there is no route-level onboarding gate here (unlike Kin). Chatty's
-  // onboarding is per-bot (chatty_bots.onboarding_completed), rendered inline
-  // in the dashboard via <OnboardingWizard>, not a separate /onboarding route.
 
   return supabaseResponse
 }

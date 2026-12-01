@@ -183,12 +183,12 @@ def test_redact_sensitive_credentials():
         "and Chatty key chatty_sk_enterprise_live_key_99999. "
         "Connecting to WooCommerce ck_abcdef123456789012345678 with secret cs_9876543210987654321098. "
         f"Slack webhook token {mock_slack_tok} and OpenAI key sk-live-1234567890abcdefghijkl. "
-        "Customer card charged: 4111 2222 3333 4444."
+        "Customer card charged: 4111 1111 1111 1111 at timestamp 1732856266000."
     )
 
     clean = redact_sensitive_text(raw_text)
 
-    # All credentials and cards must be redacted
+    # All credentials and Luhn-valid cards must be redacted; timestamps preserved
     assert "eyJhbGciOiJIUzI1Ni" not in clean
     assert "[REDACTED_BEARER]" in clean
     assert "chatty_sk_enterprise_live_key_99999" not in clean
@@ -201,8 +201,9 @@ def test_redact_sensitive_credentials():
     assert "[REDACTED_SLACK_TOKEN]" in clean
     assert "sk-live-" not in clean
     assert "[REDACTED_AI_KEY]" in clean
-    assert "4111 2222 3333 4444" not in clean
+    assert "4111 1111 1111 1111" not in clean
     assert "[REDACTED_CARD_NUMBER]" in clean
+    assert "1732856266000" in clean
 
 
 def test_structured_json_formatter():
@@ -262,7 +263,10 @@ def test_health_probe_components():
 # ==============================================================================
 
 
-def test_fastapi_enterprise_probes_and_headers():
+def test_fastapi_enterprise_probes_and_headers(monkeypatch):
+    import os
+    from app.core import health_probes
+
     client = TestClient(app)
 
     # 1. Liveness
@@ -273,20 +277,43 @@ def test_fastapi_enterprise_probes_and_headers():
     assert "x-content-type-options" in resp_live.headers
     assert "strict-transport-security" in resp_live.headers
 
-    # 2. Readiness
+    # 2. Readiness (returns 200 when healthy, 503 when unhealthy)
+    async def _healthy_db(timeout_sec: float = 2.0):
+        return {"status": "healthy", "latency_ms": 1.2}
+
+    monkeypatch.setattr(health_probes, "check_database_health", _healthy_db)
     resp_ready = client.get("/health/ready")
     assert resp_ready.status_code == 200
     ready_data = resp_ready.json()
-    assert "status" in ready_data
+    assert ready_data["status"] == "ready"
     assert "circuits" in ready_data
 
-    # 3. Deep Diagnostics
-    resp_deep = client.get("/health/deep")
+    async def _unhealthy_db(timeout_sec: float = 2.0):
+        return {"status": "unhealthy", "latency_ms": 1.2, "error": "Database probe timed out"}
+
+    monkeypatch.setattr(health_probes, "check_database_health", _unhealthy_db)
+    resp_not_ready = client.get("/health/ready")
+    assert resp_not_ready.status_code == 503
+    assert resp_not_ready.json()["status"] == "not_ready"
+
+    # 3. Deep Diagnostics (protected by X-Function-Secret)
+    resp_deep_unauth = client.get("/health/deep")
+    assert resp_deep_unauth.status_code == 403
+
+    secret = os.environ.get("FUNCTION_SECRET", "test-function-secret-32-bytes-minimum")
+    monkeypatch.setenv("FUNCTION_SECRET", secret)
+    monkeypatch.setattr(health_probes, "check_database_health", _healthy_db)
+    resp_deep = client.get("/health/deep", headers={"X-Function-Secret": secret})
     assert resp_deep.status_code == 200
     deep_data = resp_deep.json()
     assert deep_data["service"] == "chatty-api"
     assert "components" in deep_data
     assert "circuit_breakers" in deep_data["components"]
+
+    # 4. Prometheus metrics endpoint
+    resp_metrics = client.get("/metrics")
+    assert resp_metrics.status_code == 200
+    assert "chatty_process_uptime_seconds" in resp_metrics.text
 
 
 def test_fastapi_idempotency_middleware_integration():

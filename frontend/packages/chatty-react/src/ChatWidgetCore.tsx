@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
 import { SafeMarkdownLink } from "./safe-markdown-link";
+import { resolveParentOrigin, isOriginAllowedForEmbed } from "./safe-url";
 import { motion, AnimatePresence } from "framer-motion";
 import { QuickEmojiPicker } from "./quick-emoji-picker";
 import { AttachMenu } from "./attach-menu";
@@ -187,7 +188,7 @@ const AVATAR_ICONS: Record<string, LucideIcon> = {
 // reference throws ReferenceError before this module even finishes loading.
 // The typeof guard makes this safe everywhere; consumers who DO run under
 // Next.js/webpack and set NEXT_PUBLIC_BACKEND_URL still get it honored.
-const BACKEND_URL =
+const DEFAULT_BACKEND_URL =
   (typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_BACKEND_URL : undefined) ??
   "https://api.chatty.personaliai.com";
 
@@ -497,6 +498,8 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
 
 export interface ChatWidgetCoreProps {
   botId: string;
+  /** Optional Chatty backend API origin override (e.g. for self-hosted deployments). */
+  apiUrl?: string | null;
   // Explicit string | null = caller manages verification itself (EmbedClient.tsx
   // and widget-entry.tsx both do this today, exchanging the iframe's genuine
   // server-side Referer for a token via /api/widget/verify-origin before this
@@ -574,7 +577,8 @@ export interface WidgetThemeData {
 }
 
 export default function ChatWidgetCore(props: ChatWidgetCoreProps) {
-  const identity = useVisitorIdentity(props.botId, BACKEND_URL);
+  const resolvedBackendUrl = (props.apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
+  const identity = useVisitorIdentity(props.botId, resolvedBackendUrl);
   if (!identity.value) {
     const message = identity.error ? "We couldn't start the chat. Please try again." : "Getting your chat ready…";
     return (
@@ -607,6 +611,7 @@ export default function ChatWidgetCore(props: ChatWidgetCoreProps) {
 
 function IdentifiedChatWidget({
   botId,
+  apiUrl,
   originToken,
   isPreview = false,
   paramColor = null,
@@ -636,7 +641,26 @@ function IdentifiedChatWidget({
   identity,
   activeSessionId,
 }: ChatWidgetCoreProps & { identity: VisitorIdentityClient; activeSessionId?: string }) {
+  const BACKEND_URL = (apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
   const fetch = identity.fetch;
+  const allowedDomainsRef = useRef<string[]>([]);
+
+  // Send a postMessage to the embedding parent frame using a safely resolved
+  // target origin (never "*"), omitting raw message PII when cross-origin.
+  const postToParent = useCallback((payload: Record<string, unknown>) => {
+    if (typeof window === "undefined" || !window.parent || window.parent === window) return;
+    const targetOrigin = resolveParentOrigin();
+    if (!targetOrigin) return;
+    let outbound = payload;
+    if (targetOrigin !== window.location.origin && payload.type === "chatty-trigger-notification") {
+      const safePayload = { ...payload };
+      delete safePayload.bodyText;
+      outbound = safePayload;
+    }
+    try {
+      window.parent.postMessage(outbound, targetOrigin);
+    } catch {}
+  }, []);
   // Auto-verify our own origin when the caller didn't supply a token at all
   // (a same-realm mount has no server-captured Referer for anyone else to
   // exchange on its behalf, unlike EmbedClient.tsx's iframe route). An
@@ -676,12 +700,12 @@ function IdentifiedChatWidget({
   // Notify the parent widget loader of a new assistant reply (unread badge).
   const notifyParent = () => {
     if (onAssistantMessage) { onAssistantMessage(); return; }
-    try { window.parent?.postMessage({ type: "chatty:message", role: "assistant" }, "*"); } catch {}
+    postToParent({ type: "chatty:message", role: "assistant" });
   };
 
   const notifyClose = () => {
     if (onWidgetClose) { onWidgetClose(); return; }
-    try { window.parent?.postMessage({ type: "chatty:close" }, "*"); } catch {}
+    postToParent({ type: "chatty:close" });
   };
 
   const avatarInner = (iconCls: string) => {
@@ -1120,10 +1144,11 @@ function IdentifiedChatWidget({
     // Shadow DOM path drives both directly via those props instead.
     if (typeof window === "undefined" || forceFullscreen !== undefined || notificationGranted !== undefined) return;
     const handleMessage = (e: MessageEvent) => {
-      // The embed can be hosted on any customer domain, so the parent's
-      // origin isn't known ahead of time - restrict to messages that
-      // actually came from our own parent frame instead.
       if (e.source !== window.parent) return;
+      const parentOrigin = resolveParentOrigin();
+      if (!isOriginAllowedForEmbed(e.origin, window.location.origin, parentOrigin, allowedDomainsRef.current)) {
+        return;
+      }
       if (e.data && e.data.type === "chatty-notification-status") {
         setPushGranted(!!e.data.granted);
       }
@@ -1141,15 +1166,11 @@ function IdentifiedChatWidget({
     if (onRequestNotificationPermission) {
       onRequestNotificationPermission(botName, avatarUrl);
     } else {
-      try {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage({
-            type: "chatty-request-notification",
-            botName,
-            avatarUrl: avatarUrl || undefined,
-          }, "*");
-        }
-      } catch {}
+      postToParent({
+        type: "chatty-request-notification",
+        botName,
+        avatarUrl: avatarUrl || undefined,
+      });
     }
 
     if ("Notification" in window) {
@@ -1191,16 +1212,12 @@ function IdentifiedChatWidget({
     if (onTriggerNotification) {
       onTriggerNotification(botName, bodyText, avatarUrl);
     } else {
-      try {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage({
-            type: "chatty-trigger-notification",
-            botName,
-            bodyText,
-            avatarUrl: avatarUrl || undefined,
-          }, "*");
-        }
-      } catch {}
+      postToParent({
+        type: "chatty-trigger-notification",
+        botName,
+        bodyText,
+        avatarUrl: avatarUrl || undefined,
+      });
     }
 
     if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
@@ -2091,6 +2108,9 @@ const clearChat = async () => {
         const res = await fetch(`${BACKEND_URL}/api/widget/theme?bot_id=${encodeURIComponent(String(botId))}&t=${Date.now()}`);
         if (res.ok) {
           const bot = await res.json();
+          if (Array.isArray(bot.allowed_domains)) {
+            allowedDomainsRef.current = bot.allowed_domains.filter((d: unknown): d is string => typeof d === "string");
+          }
           const active = bot.is_active !== false && bot.agent_status !== "offline";
           setIsAgentActive(active);
           setAgentStatus(active ? "online" : "offline");
@@ -2180,7 +2200,7 @@ const clearChat = async () => {
       } finally {
         setLoading(false);
         if (onWidgetReady) onWidgetReady();
-        else try { window.parent?.postMessage({ type: "chatty:ready" }, "*"); } catch {}
+        else postToParent({ type: "chatty:ready" });
       }
     }
     loadBot();
@@ -2277,6 +2297,9 @@ const clearChat = async () => {
         const res = await fetch(`${BACKEND_URL}/api/widget/theme?bot_id=${encodeURIComponent(String(botId))}&t=${Date.now()}`);
         if (res.ok) {
           const bot = await res.json();
+          if (Array.isArray(bot.allowed_domains)) {
+            allowedDomainsRef.current = bot.allowed_domains.filter((d: unknown): d is string => typeof d === "string");
+          }
           const active = bot.is_active !== false && bot.agent_status !== "offline";
           setIsAgentActive(active);
           setAgentStatus(active ? "online" : "offline");

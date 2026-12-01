@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Optional
@@ -327,8 +328,8 @@ async def save_integration(
         )
         return res.data[0] if res and res.data else existing
     else:
-        # Generate clean 32-byte hex webhook secret
-        payload["webhook_secret"] = _protect(hashlib.sha256(f"{bot_id}:{base_url}:{datetime.now()}".encode()).hexdigest())
+        # Generate cryptographically secure 32-byte (64 hex char) webhook secret
+        payload["webhook_secret"] = _protect(secrets.token_hex(32))
         payload["sync_status"] = "idle"
         payload["sync_progress"] = 0
         payload["created_at"] = datetime.now(timezone.utc).isoformat()

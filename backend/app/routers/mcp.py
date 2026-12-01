@@ -7,6 +7,7 @@ decorator inspects each tool function's real parameter type objects via
 inspect.signature() at import time.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -15,6 +16,10 @@ import hmac
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Optional, List, Dict
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+from starlette.requests import Request as StarletteRequest
 
 from app.core.clients import supabase
 from app.core.db import run_db
@@ -25,6 +30,7 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
 from app.core import oauth as _oauth
@@ -58,20 +64,24 @@ _BACKEND_BASE_URL = CHATTY_BACKEND_URL
 _MCP_RESOURCE_URL = f"{_BACKEND_BASE_URL}/mcp"
 
 
+_READ_ANNOTATIONS = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
+_WRITE_ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+_WRITE_IDEMPOTENT_ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
+_DESTRUCTIVE_ANNOTATIONS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
+
+
 class ChattyTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> Optional[AccessToken]:
         try:
             principal = await _oauth.resolve_principal(f"Bearer {token}")
         except Exception:
             return None
-        scopes = list(principal.get("scopes") or ["chat", "read"])
-        if "chat" not in scopes:
-            scopes.append("chat")
+        scopes = list(principal.get("scopes") or [])
         return AccessToken(
             token=token,
             client_id=principal.get("client_id") or "api_key",
             scopes=scopes,
-            expires_at=None,
+            expires_at=principal.get("expires_at"),
         )
 
 
@@ -113,7 +123,7 @@ mcp = FastMCP(
     auth=AuthSettings(
         issuer_url=AnyHttpUrl(_BACKEND_BASE_URL),
         resource_server_url=AnyHttpUrl(_MCP_RESOURCE_URL),
-        required_scopes=["chat"],
+        required_scopes=[],
     ),
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     # Cloud Run scales this service to zero and recycles instances under
@@ -152,7 +162,7 @@ async def _current_principal() -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_chatbots() -> list:
     """List every chatbot owned or accessible by the authenticated user's account."""
     principal = await _current_principal()
@@ -160,7 +170,7 @@ async def list_chatbots() -> list:
     return await bots_service.list_bots(principal)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_chatbot(
     name: str,
     welcome_message: Optional[str] = None,
@@ -183,7 +193,7 @@ async def create_chatbot(
     return await bots_service.create_bot(principal, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_chatbot(bot_id: str) -> dict:
     """Get full configuration details for a single chatbot by ID."""
     principal = await _current_principal()
@@ -191,7 +201,7 @@ async def get_chatbot(bot_id: str) -> dict:
     return await bots_service.get_bot(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_chatbot(
     bot_id: str,
     name: Optional[str] = None,
@@ -221,7 +231,7 @@ async def update_chatbot(
     return await bots_service.update_bot(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def clone_chatbot(bot_id: str, new_name: str) -> dict:
     """Clone an existing chatbot into a new bot instance."""
     principal = await _current_principal()
@@ -229,7 +239,7 @@ async def clone_chatbot(bot_id: str, new_name: str) -> dict:
     return await bots_service.clone_bot(principal, bot_id, new_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_chatbot(bot_id: str) -> dict:
     """Delete a chatbot permanently."""
     principal = await _current_principal()
@@ -237,7 +247,7 @@ async def delete_chatbot(bot_id: str) -> dict:
     return await bots_service.delete_bot(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_chatbot_instructions(bot_id: str, system_instructions: str) -> dict:
     """Update the AI persona, guidelines, rules, and system prompt for a chatbot."""
     principal = await _current_principal()
@@ -246,7 +256,7 @@ async def update_chatbot_instructions(bot_id: str, system_instructions: str) -> 
     return await bots_service.update_bot(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_chatbot_instructions(bot_id: str) -> dict:
     """Inspect the current system instructions, guidelines, and prompt persona for a chatbot."""
     principal = await _current_principal()
@@ -268,7 +278,7 @@ async def get_chatbot_instructions(bot_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def customize_widget_styling(
     bot_id: str,
     primary_color: Optional[str] = None,
@@ -312,7 +322,7 @@ async def customize_widget_styling(
     return await bots_service.update_widget_styling(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def analyze_widget_design(bot_id: str) -> dict:
     """Evaluate widget WCAG contrast ratios, mobile ergonomics, and microcopy."""
     principal = await _current_principal()
@@ -320,7 +330,7 @@ async def analyze_widget_design(bot_id: str) -> dict:
     return await mcp_design_service.analyze_widget_design(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def preview_widget_html(bot_id: str, test_theme: str = "light") -> str:
     """Generate a standalone live HTML preview of the customized Shadow-DOM widget."""
     principal = await _current_principal()
@@ -328,7 +338,7 @@ async def preview_widget_html(bot_id: str, test_theme: str = "light") -> str:
     return await mcp_design_service.preview_widget_html(principal, bot_id, test_theme)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def generate_embed_code(bot_id: str, framework: str = "html_script") -> dict:
     """Generate embed code for HTML, Next.js, WordPress, Shopify, iOS, or Android."""
     principal = await _current_principal()
@@ -341,7 +351,7 @@ async def generate_embed_code(bot_id: str, framework: str = "html_script") -> di
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_conversation_flow(bot_id: str) -> dict:
     """Retrieve the visual conversation flow graph and automated decision tree for a bot."""
     principal = await _current_principal()
@@ -362,12 +372,16 @@ async def get_conversation_flow(bot_id: str) -> dict:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_conversation_flow(bot_id: str, flow_data: dict, name: str = "Chatty automation", enable: bool = True) -> dict:
     """Save and publish a visual conversation flow graph (nodes, triggers, messages) for a bot."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "write")
     await _oauth.require_bot_access(principal, bot_id)
+    if not isinstance(flow_data, dict):
+        raise HTTPException(status_code=400, detail="flow_data must be a JSON object")
+    from app.routers.flow_builder import _validate_flow_data
+    _validate_flow_data(flow_data, require_nodes=enable)
     existing = await run_db(lambda: supabase.table("chatty_flows").select("id").eq("bot_id", bot_id).limit(1).execute())
     now = datetime.now(timezone.utc).isoformat()
     if existing.data:
@@ -397,7 +411,7 @@ async def update_conversation_flow(bot_id: str, flow_data: dict, name: str = "Ch
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_campaign(
     bot_id: str,
     name: str,
@@ -425,7 +439,7 @@ async def create_campaign(
     return await mcp_campaign_service.create_campaign(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_campaigns(bot_id: str) -> list:
     """List all proactive campaigns created for a bot."""
     principal = await _current_principal()
@@ -433,7 +447,7 @@ async def list_campaigns(bot_id: str) -> list:
     return await mcp_campaign_service.list_campaigns(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_campaign(
     bot_id: str,
     campaign_id: str,
@@ -459,7 +473,7 @@ async def update_campaign(
     return await mcp_campaign_service.update_campaign(principal, bot_id, campaign_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_campaign(bot_id: str, campaign_id: str) -> dict:
     """Permanently delete a campaign."""
     principal = await _current_principal()
@@ -467,7 +481,7 @@ async def delete_campaign(bot_id: str, campaign_id: str) -> dict:
     return await mcp_campaign_service.delete_campaign(principal, bot_id, campaign_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_campaign_analytics(bot_id: str, campaign_id: str) -> dict:
     """Get performance metrics (impressions, clicks, CTR, conversions) for a campaign."""
     principal = await _current_principal()
@@ -480,7 +494,7 @@ async def get_campaign_analytics(bot_id: str, campaign_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def add_chatbot_knowledge(bot_id: str, name: str, content: str) -> dict:
     """Add a text snippet or Q&A document to a chatbot's knowledge base."""
     principal = await _current_principal()
@@ -488,7 +502,7 @@ async def add_chatbot_knowledge(bot_id: str, name: str, content: str) -> dict:
     return await bots_service.add_knowledge_text(principal, bot_id, name, content)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def crawl_website_knowledge(bot_id: str, url: str) -> dict:
     """Fetch a URL and index its content as a knowledge source (same crawl used by the dashboard's URL-import and the Developer API's POST /api/v1/knowledge)."""
     principal = await _current_principal()
@@ -496,7 +510,7 @@ async def crawl_website_knowledge(bot_id: str, url: str) -> dict:
     return await bots_service.crawl_website_knowledge(principal, bot_id, url)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def upload_knowledge_document(bot_id: str, file_name: str, file_base64: str, mime_type: str = "") -> dict:
     """Index a PDF, DOCX, XLSX, PPTX, image, or text file (base64-encoded, max 20MB) as a knowledge source."""
     principal = await _current_principal()
@@ -504,7 +518,7 @@ async def upload_knowledge_document(bot_id: str, file_name: str, file_base64: st
     return await bots_service.upload_knowledge_document(principal, bot_id, file_name, file_base64, mime_type)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def sync_cloud_storage(bot_id: str, provider: str, folder_id_or_url: str, max_files: int = 50) -> dict:
     """Index a Google Drive or OneDrive folder (provider='gdrive'|'onedrive') into the account's knowledge base. Requires the account already connected that provider from the dashboard."""
     principal = await _current_principal()
@@ -512,7 +526,7 @@ async def sync_cloud_storage(bot_id: str, provider: str, folder_id_or_url: str, 
     return await bots_service.sync_cloud_storage(principal, bot_id, provider, folder_id_or_url, max_files)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_knowledge_sources(bot_id: str) -> list:
     """List all indexed knowledge sources, character counts, and training statuses."""
     principal = await _current_principal()
@@ -520,7 +534,7 @@ async def list_knowledge_sources(bot_id: str) -> list:
     return await bots_service.list_knowledge_sources(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_knowledge_source(bot_id: str, source_id: str) -> dict:
     """Delete a knowledge source and its vector embeddings."""
     principal = await _current_principal()
@@ -528,7 +542,7 @@ async def delete_knowledge_source(bot_id: str, source_id: str) -> dict:
     return await bots_service.delete_knowledge_source(principal, bot_id, source_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def test_rag_retrieval(bot_id: str, query: str, top_k: int = 4) -> dict:
     """Simulate a test query against the bot's vector index and inspect retrieved chunks."""
     principal = await _current_principal()
@@ -536,7 +550,7 @@ async def test_rag_retrieval(bot_id: str, query: str, top_k: int = 4) -> dict:
     return await bots_service.test_rag_retrieval(principal, bot_id, query, top_k)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_knowledge_sync_status(bot_id: str) -> dict:
     """Get total characters indexed, knowledge source breakdown (URLs, text, files), and RAG health."""
     principal = await _current_principal()
@@ -558,7 +572,7 @@ async def get_knowledge_sync_status(bot_id: str) -> dict:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def purge_bot_knowledge(bot_id: str, source_type: Optional[str] = None) -> dict:
     """Purge knowledge sources for a bot (optionally filter by source_type: 'url', 'text', 'document')."""
     principal = await _current_principal()
@@ -573,17 +587,17 @@ async def purge_bot_knowledge(bot_id: str, source_type: Optional[str] = None) ->
     return {"bot_id": bot_id, "deleted_count": deleted_count, "remaining_count": len(sources) - deleted_count}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def test_chatbot_reply(bot_id: str, message: str) -> dict:
     """Simulate a visitor question to test the bot's RAG retrieval, citations, and reply matching."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "read")
     bot = await _oauth.require_bot_access(principal, bot_id)
     from plugins.widget_brain import search_knowledge
-    user = principal.get("user") or {}
+    owner_user = await _oauth.user_dict_for_principal(principal)
     ctx, source_refs = await search_knowledge(
         bot_id=bot_id,
-        owner_user=user,
+        owner_user=owner_user,
         bot=bot,
         query=message,
         translate_query=False,
@@ -608,7 +622,7 @@ async def test_chatbot_reply(bot_id: str, message: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_help_center_categories(bot_id: str) -> list:
     """List all Help Center categories for a chatbot, including article counts and icons."""
     principal = await _current_principal()
@@ -616,7 +630,7 @@ async def list_help_center_categories(bot_id: str) -> list:
     return await mcp_kb_service.list_kb_categories(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_help_center_category(
     bot_id: str,
     name: str,
@@ -633,7 +647,7 @@ async def create_help_center_category(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_help_center_category(
     bot_id: str,
     category_id: str,
@@ -651,7 +665,7 @@ async def update_help_center_category(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_help_center_category(bot_id: str, category_id: str) -> dict:
     """Delete a Help Center category."""
     principal = await _current_principal()
@@ -659,7 +673,7 @@ async def delete_help_center_category(bot_id: str, category_id: str) -> dict:
     return await mcp_kb_service.delete_kb_category(principal, bot_id, category_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_help_center_articles(
     bot_id: str,
     category_id: Optional[str] = None,
@@ -672,7 +686,7 @@ async def list_help_center_articles(
     return await mcp_kb_service.list_kb_articles(principal, bot_id, category_id=category_id, status=status, search=search)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_help_center_article(bot_id: str, article_id: str) -> dict:
     """Fetch complete article details including full markdown/HTML content, category, and CSAT metrics."""
     principal = await _current_principal()
@@ -680,7 +694,7 @@ async def get_help_center_article(bot_id: str, article_id: str) -> dict:
     return await mcp_kb_service.get_kb_article(principal, bot_id, article_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_help_center_article(
     bot_id: str,
     title: str,
@@ -713,7 +727,7 @@ async def create_help_center_article(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def update_help_center_article(
     bot_id: str,
     article_id: str,
@@ -748,7 +762,7 @@ async def update_help_center_article(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_help_center_article(bot_id: str, article_id: str) -> dict:
     """Delete a Help Center article and remove its vector embeddings."""
     principal = await _current_principal()
@@ -756,7 +770,7 @@ async def delete_help_center_article(bot_id: str, article_id: str) -> dict:
     return await mcp_kb_service.delete_kb_article(principal, bot_id, article_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_help_center_analytics(bot_id: str) -> dict:
     """Fetch Help Center performance analytics: total views, CSAT helpfulness rating, top articles, and unanswered search content gaps."""
     principal = await _current_principal()
@@ -769,7 +783,7 @@ async def get_help_center_analytics(bot_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_conversations(bot_id: str, status: str = "all", limit: int = 50) -> list:
     """List recent visitor conversation sessions."""
     principal = await _current_principal()
@@ -777,7 +791,7 @@ async def list_conversations(bot_id: str, status: str = "all", limit: int = 50) 
     return await mcp_inbox_service.list_conversations(principal, bot_id, status, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_conversation_transcript(bot_id: str, session_id: str) -> dict:
     """Get full message transcripts and citations for a conversation session."""
     principal = await _current_principal()
@@ -785,7 +799,7 @@ async def get_conversation_transcript(bot_id: str, session_id: str) -> dict:
     return await mcp_inbox_service.get_conversation_transcript(principal, bot_id, session_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def human_agent_takeover(bot_id: str, session_id: str, pause_ai: bool = True) -> dict:
     """Pause AI responses to allow a human support agent to take over the live chat."""
     principal = await _current_principal()
@@ -793,7 +807,7 @@ async def human_agent_takeover(bot_id: str, session_id: str, pause_ai: bool = Tr
     return await mcp_inbox_service.human_agent_takeover(principal, bot_id, session_id, pause_ai)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def send_agent_message(bot_id: str, session_id: str, message: str) -> dict:
     """Send a human agent message into an active visitor conversation."""
     principal = await _current_principal()
@@ -801,7 +815,7 @@ async def send_agent_message(bot_id: str, session_id: str, message: str) -> dict
     return await mcp_inbox_service.send_agent_message(principal, bot_id, session_id, message)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def add_conversation_internal_note(bot_id: str, session_id: str, note: str) -> dict:
     """Add a private agent note to a conversation. Never sent to the visitor - for other human agents working the inbox."""
     principal = await _current_principal()
@@ -809,7 +823,7 @@ async def add_conversation_internal_note(bot_id: str, session_id: str, note: str
     return await mcp_inbox_service.add_conversation_internal_note(principal, bot_id, session_id, note)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_conversation_notes(bot_id: str, session_id: str) -> list:
     """List private agent notes on a conversation."""
     principal = await _current_principal()
@@ -817,7 +831,7 @@ async def list_conversation_notes(bot_id: str, session_id: str) -> list:
     return await mcp_inbox_service.list_conversation_notes(principal, bot_id, session_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_customer_identity_guide(bot_id: str) -> dict:
     """Return the secure integration contract for passing a logged-in website customer to this bot's widget.
 
@@ -852,7 +866,7 @@ async def get_customer_identity_guide(bot_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_lead_capture(
     bot_id: str,
     enabled: bool = True,
@@ -872,7 +886,7 @@ async def configure_lead_capture(
     return await bots_service.configure_lead_capture(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_leads(bot_id: str, limit: int = 100) -> list:
     """List captured visitor contact leads."""
     principal = await _current_principal()
@@ -880,7 +894,7 @@ async def list_leads(bot_id: str, limit: int = 100) -> list:
     return await bots_service.list_leads(principal, bot_id, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def export_leads(bot_id: str, limit: int = 100, format: str = "json") -> Any:
     """Export captured leads as JSON (default) or CSV text."""
     principal = await _current_principal()
@@ -888,7 +902,7 @@ async def export_leads(bot_id: str, limit: int = 100, format: str = "json") -> A
     return await bots_service.export_leads(principal, bot_id, limit, format)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_mailbox_logs(bot_id: str, limit: int = 50) -> list:
     """Get the log of outgoing meeting-confirmation emails/push notifications sent by this bot."""
     principal = await _current_principal()
@@ -896,7 +910,7 @@ async def get_mailbox_logs(bot_id: str, limit: int = 50) -> list:
     return await bots_service.get_mailbox_logs(principal, bot_id, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def export_visitor_data(bot_id: str) -> dict:
     """GDPR data-portability export: every conversation, session, and lead held for this bot, as JSON."""
     principal = await _current_principal()
@@ -904,7 +918,7 @@ async def export_visitor_data(bot_id: str) -> dict:
     return await bots_service.export_visitor_data(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_calendar_integration(
     bot_id: str,
     enabled: bool = True,
@@ -924,7 +938,7 @@ async def configure_calendar_integration(
     return await bots_service.configure_calendar(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_meetings(bot_id: str) -> list:
     """List meetings booked by visitors through the chatbot."""
     principal = await _current_principal()
@@ -937,7 +951,7 @@ async def list_meetings(bot_id: str) -> list:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def analyze_chatbot(bot_id: str, since: Optional[str] = None) -> dict:
     """Get usage analytics: message counts, visitor sessions, and leads captured. Optionally filter to activity at or after `since` (ISO 8601 datetime)."""
     principal = await _current_principal()
@@ -945,7 +959,7 @@ async def analyze_chatbot(bot_id: str, since: Optional[str] = None) -> dict:
     return await bots_service.bot_analytics(principal, bot_id, since)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def discover_knowledge_gaps(bot_id: str) -> list:
     """Scan transcripts for unanswered user queries and cluster missing FAQ topics."""
     principal = await _current_principal()
@@ -953,7 +967,7 @@ async def discover_knowledge_gaps(bot_id: str) -> list:
     return await mcp_inbox_service.discover_knowledge_gaps(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def analyze_sentiment_trends(bot_id: str, sample_size: int = 50) -> dict:
     """Perform NLP sentiment analysis across recent visitor chat interactions."""
     principal = await _current_principal()
@@ -961,7 +975,7 @@ async def analyze_sentiment_trends(bot_id: str, sample_size: int = 50) -> dict:
     return await mcp_inbox_service.analyze_sentiment(principal, bot_id, sample_size)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_feedback_and_csat(bot_id: str) -> dict:
     """Get visitor CSAT scores and feedback comments."""
     principal = await _current_principal()
@@ -974,7 +988,7 @@ async def get_feedback_and_csat(bot_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_guardrails(
     bot_id: str,
     strict_mode: bool = True,
@@ -994,7 +1008,7 @@ async def configure_guardrails(
     return await bots_service.configure_guardrails(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_byok(bot_id: str, provider: str, api_key: str) -> dict:
     """Configure Bring-Your-Own-Key (OpenAI, Anthropic, OpenRouter) to minimize token costs."""
     principal = await _current_principal()
@@ -1003,7 +1017,7 @@ async def configure_byok(bot_id: str, provider: str, api_key: str) -> dict:
     return await bots_service.configure_byok(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def manage_team_members(
     bot_id: str,
     action: str,
@@ -1018,7 +1032,7 @@ async def manage_team_members(
     return await bots_service.manage_team_members(principal, bot_id, action, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_notifications(bot_id: str, admin_emails: List[str]) -> dict:
     """Set the admin email addresses that receive lead/escalation alert emails. For Slack/Discord/custom event alerts, use create_webhook_subscription instead."""
     principal = await _current_principal()
@@ -1027,7 +1041,7 @@ async def configure_notifications(bot_id: str, admin_emails: List[str]) -> dict:
     return await bots_service.configure_notifications(principal, bot_id, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_webhook_subscription(bot_id: str, url: str, events: List[str]) -> dict:
     """Subscribe a URL (Slack/Discord incoming webhook, or any HTTPS endpoint) to real-time bot events. Returns a signing secret used to verify delivered payloads."""
     principal = await _current_principal()
@@ -1035,7 +1049,7 @@ async def create_webhook_subscription(bot_id: str, url: str, events: List[str]) 
     return await bots_service.create_webhook_subscription(principal, bot_id, url, events)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_webhook_subscriptions(bot_id: str) -> list:
     """List event-webhook subscriptions configured for a bot."""
     principal = await _current_principal()
@@ -1043,7 +1057,7 @@ async def list_webhook_subscriptions(bot_id: str) -> list:
     return await bots_service.list_webhook_subscriptions(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def delete_webhook_subscription(bot_id: str, webhook_id: str) -> dict:
     """Delete an event-webhook subscription."""
     principal = await _current_principal()
@@ -1051,7 +1065,7 @@ async def delete_webhook_subscription(bot_id: str, webhook_id: str) -> dict:
     return await bots_service.delete_webhook_subscription(principal, bot_id, webhook_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_domain_allowlist(bot_id: str, allowed_domains: List[str]) -> dict:
     """Restrict widget embedding strictly to authorized domains."""
     principal = await _current_principal()
@@ -1059,7 +1073,7 @@ async def configure_domain_allowlist(bot_id: str, allowed_domains: List[str]) ->
     return await bots_service.configure_domain_allowlist(principal, bot_id, allowed_domains)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_audit_logs(bot_id: str, limit: int = 50) -> list:
     """Get immutable audit logs of administrative actions and configuration changes."""
     principal = await _current_principal()
@@ -1067,7 +1081,7 @@ async def get_audit_logs(bot_id: str, limit: int = 50) -> list:
     return await bots_service.get_audit_logs(principal, bot_id, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_account_billing() -> dict:
     """Get message credits, active bot counts, and subscription status."""
     principal = await _current_principal()
@@ -1076,11 +1090,12 @@ async def get_account_billing() -> dict:
 
 
 # ===========================================================================
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_bot_performance_scorecard(bot_id: str, days: int = 30) -> dict:
     """Audit chatbot performance with an A-F letter grade across 5 core operational pillars: Conversion, Engagement & Deflection, Accuracy, Reliability, and Customer Satisfaction."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "read")
+    await _oauth.require_bot_access(principal, bot_id)
     user_dict = dict(principal)
     if "auth_user_id" not in user_dict and "user_id" in user_dict:
         user_dict["auth_user_id"] = user_dict["user_id"]
@@ -1093,7 +1108,7 @@ async def get_bot_performance_scorecard(bot_id: str, days: int = 30) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_woocommerce_store_status(bot_id: str) -> dict:
     """Inspect WooCommerce integration status, synced products count, and sync freshness."""
     principal = await _current_principal()
@@ -1113,13 +1128,22 @@ async def get_woocommerce_store_status(bot_id: str) -> dict:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_woocommerce(bot_id: str, store_url: str, consumer_key: str, consumer_secret: str) -> dict:
     """Connect a WooCommerce store to the chatbot for automated product RAG catalog queries."""
+    from app.core.ssrf import UnsafeURLError, assert_safe_url_async
+
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "write")
     await _oauth.require_bot_access(principal, bot_id)
-    clean_url = store_url.strip().rstrip("/")
+    clean_url = (store_url or "").strip().rstrip("/")
+    parsed = urlsplit(clean_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="store_url must be a valid https:// URL")
+    try:
+        await assert_safe_url_async(clean_url)
+    except UnsafeURLError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid store_url: {exc}") from exc
     await woocommerce_service.save_integration(
         bot_id=bot_id,
         store_url=clean_url,
@@ -1129,7 +1153,7 @@ async def configure_woocommerce(bot_id: str, store_url: str, consumer_key: str, 
     return {"bot_id": bot_id, "status": "connected", "store_url": clean_url}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def sync_woocommerce_products(bot_id: str) -> dict:
     """Trigger a catalog sync of WooCommerce products into the chatbot's knowledge base."""
     principal = await _current_principal()
@@ -1139,10 +1163,7 @@ async def sync_woocommerce_products(bot_id: str) -> dict:
     if not integration:
         raise ValueError("No WooCommerce store configured for this bot.")
     store_url = integration.get("store_url")
-    key = integration.get("consumer_key")
-    secret = integration.get("consumer_secret")
-    import asyncio
-    asyncio.create_task(woocommerce_service.run_woocommerce_sync_task(bot_id, store_url, key, secret))
+    asyncio.create_task(woocommerce_service.run_woocommerce_sync_task(bot_id))
     return {"bot_id": bot_id, "status": "sync_started", "store_url": store_url}
 
 
@@ -1151,7 +1172,7 @@ async def sync_woocommerce_products(bot_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_slack_escalation(bot_id: str, webhook_url: str, channel_name: str = "#support") -> dict:
     """Configure a Slack incoming webhook to receive real-time notifications for human handoff or negative sentiment."""
     from app.core.ssrf import UnsafeURLError, assert_safe_url_async
@@ -1187,21 +1208,28 @@ async def configure_slack_escalation(bot_id: str, webhook_url: str, channel_name
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_whatsapp_integration(bot_id: str, phone_number_id: str, access_token: str) -> dict:
     """Connect official WhatsApp Business Cloud API to this chatbot."""
+    from app.services.omnichannel.config_store import update_bot_omnichannel_safe
+
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "write")
     await _oauth.require_bot_access(principal, bot_id)
-    row = {
-        "bot_id": bot_id,
-        "phone_number_id": phone_number_id,
-        "access_token": access_token,
-        "is_active": True,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await run_db(lambda: supabase.table("chatty_whatsapp_integrations").upsert(row, on_conflict="bot_id").execute())
-    return {"bot_id": bot_id, "status": "configured", "phone_number_id": phone_number_id}
+    clean_phone_id = (phone_number_id or "").strip()
+    clean_token = (access_token or "").strip()
+    if not clean_phone_id or not clean_token:
+        raise HTTPException(status_code=400, detail="phone_number_id and access_token are required")
+    await update_bot_omnichannel_safe(
+        supabase,
+        bot_id,
+        {
+            "whatsapp_enabled": True,
+            "whatsapp_phone_number_id": clean_phone_id,
+            "whatsapp_access_token": clean_token,
+        },
+    )
+    return {"bot_id": bot_id, "status": "configured", "phone_number_id": clean_phone_id}
 
 
 # ===========================================================================
@@ -1209,7 +1237,7 @@ async def configure_whatsapp_integration(bot_id: str, phone_number_id: str, acce
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def list_api_keys(bot_id: str) -> list:
     """List active API keys (chatty_sk_...) for a bot with their usage stats and last-used dates."""
     principal = await _current_principal()
@@ -1221,12 +1249,13 @@ async def list_api_keys(bot_id: str) -> list:
     return keys_res.data or []
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def create_api_key(bot_id: str, name: str = "MCP API Key", scopes: Optional[List[str]] = None) -> dict:
     """Create a new bot-scoped API key (chatty_sk_...). The raw key is returned once."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "admin")
     bot = await _oauth.require_bot_access(principal, bot_id)
+    validated_scopes = _oauth.validate_scopes(scopes if scopes is not None else ["chat", "read", "write"])
     raw_key = f"chatty_sk_{secrets.token_hex(24)}"
     prefix = raw_key[:16]
     key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
@@ -1237,7 +1266,7 @@ async def create_api_key(bot_id: str, name: str = "MCP API Key", scopes: Optiona
         "name": name,
         "key_prefix": prefix,
         "key_hash": key_hash,
-        "scopes": scopes or ["chat", "read", "write"],
+        "scopes": validated_scopes,
     }).execute())
     created = row.data[0] if row.data else {}
     return {
@@ -1245,12 +1274,12 @@ async def create_api_key(bot_id: str, name: str = "MCP API Key", scopes: Optiona
         "name": name,
         "api_key": raw_key,
         "key_prefix": prefix,
-        "scopes": scopes or ["chat", "read", "write"],
+        "scopes": validated_scopes,
         "warning": "Save this key now - it will not be displayed again.",
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_DESTRUCTIVE_ANNOTATIONS)
 async def revoke_api_key(bot_id: str, key_id: str) -> dict:
     """Revoke an API key immediately to deny further access."""
     principal = await _current_principal()
@@ -1265,7 +1294,7 @@ async def revoke_api_key(bot_id: str, key_id: str) -> dict:
 # ===========================================================================
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_voice_agent_config(bot_id: str) -> dict:
     """Get the current LiveKit voice agent configuration for a chatbot (models, visualizer, enabled status, provider keys status)."""
     principal = await _current_principal()
@@ -1273,7 +1302,7 @@ async def get_voice_agent_config(bot_id: str) -> dict:
     return await mcp_voice_service.get_voice_agent_config(principal, bot_id)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_IDEMPOTENT_ANNOTATIONS)
 async def configure_voice_agent(
     bot_id: str,
     enabled: Optional[bool] = None,
@@ -1341,7 +1370,7 @@ async def configure_voice_agent(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_voice_agent_embed_code(
     bot_id: str,
     framework: str = "html_script",
@@ -1362,7 +1391,7 @@ async def get_voice_agent_embed_code(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
 async def generate_claimable_demo_bot(
     target_name: str,
     target_url: str,
@@ -1372,11 +1401,30 @@ async def generate_claimable_demo_bot(
 ) -> dict:
     """Creates a pre-configured claimable demo chatbot for cold outreach or client handoffs.
     Returns the unique public /claim/ link, bot_id, and an outreach email pitch.
+    Requires admin scope and platform administrator privileges.
     """
     principal = await _current_principal()
-    _oauth.check_principal_scope(principal, "write")
+    _oauth.check_principal_scope(principal, "admin")
+    user_dict = await _oauth.user_dict_for_principal(principal)
+    if not isinstance(user_dict, dict):
+        raise HTTPException(
+            status_code=403,
+            detail="Only platform administrators can generate claimable outreach demo bots.",
+        )
+    from app.core.config import ADMIN_BYPASS_EMAILS
+    email = str(user_dict.get("email") or "").strip().lower()
+    role = str(user_dict.get("role") or "").strip().lower()
+    is_platform_admin = bool(
+        email in ADMIN_BYPASS_EMAILS
+        or role in ("admin", "superadmin", "super_admin")
+        or user_dict.get("is_admin") is True
+    )
+    if not is_platform_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Only platform administrators can generate claimable outreach demo bots.",
+        )
     from app.routers.claim import generate_claimable_bot, GenerateClaimBotRequest
-    user_dict = {"auth_user_id": principal["user_id"], "email": "", "is_admin": True}
     req = GenerateClaimBotRequest(
         target_name=target_name,
         target_url=target_url,
@@ -1387,9 +1435,9 @@ async def generate_claimable_demo_bot(
     return await generate_claimable_bot(req, user=user_dict)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ANNOTATIONS)
 async def get_dashboard_screenshots(tab: Optional[str] = None) -> dict:
-    """Retrieve genuine high-resolution 4K Retina (3840x2160) production screenshots and metadata for Chatty dashboard modules (Overview, Workspace, Customizer, Knowledge Base, Playground, Inbox, Campaigns, Flow Builder, Leads, Feedback, Map, Meetings, Mailbox, Notifications, Audit Log, Analytics, Embed & Integrate, Voice Agent, MCP, Developer API, Billing, Agent Settings) captured for account katdamayantha@gmail.com."""
+    """Retrieve high-resolution 4K Retina (3840x2160) production screenshots and metadata for Chatty dashboard modules (Overview, Workspace, Customizer, Knowledge Base, Playground, Inbox, Campaigns, Flow Builder, Leads, Feedback, Map, Meetings, Mailbox, Notifications, Audit Log, Analytics, Embed & Integrate, Voice Agent, MCP, Developer API, Billing, Agent Settings)."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "read")
     manifest_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../screenshots/manifest.json"))
@@ -1397,7 +1445,7 @@ async def get_dashboard_screenshots(tab: Optional[str] = None) -> dict:
     if os.path.exists(manifest_path):
         with open(manifest_path, "r", encoding="utf-8") as f:
             items = json.load(f)
-    account = items[0].get("account", "katdamayantha@gmail.com") if items else "katdamayantha@gmail.com"
+    account = items[0].get("account", "demo") if items else "demo"
     if tab:
         filtered = [
             x for x in items
@@ -1427,6 +1475,7 @@ async def get_dashboard_screenshots(tab: Optional[str] = None) -> dict:
 async def resource_bots_list() -> str:
     """Live JSON catalog of all chatbots owned by the user."""
     principal = await _current_principal()
+    _oauth.check_principal_scope(principal, "read")
     bots = await bots_service.list_bots(principal)
     return json.dumps(bots, indent=2)
 
@@ -1435,6 +1484,7 @@ async def resource_bots_list() -> str:
 async def resource_bot_config(bot_id: str) -> str:
     """Live full configuration snapshot for a specific chatbot."""
     principal = await _current_principal()
+    _oauth.check_principal_scope(principal, "read")
     bot = await bots_service.get_bot(principal, bot_id)
     return json.dumps(bot, indent=2)
 
@@ -1443,6 +1493,7 @@ async def resource_bot_config(bot_id: str) -> str:
 async def resource_bot_analytics(bot_id: str) -> str:
     """Real-time analytics and message throughput for a chatbot."""
     principal = await _current_principal()
+    _oauth.check_principal_scope(principal, "read")
     analytics = await bots_service.bot_analytics(principal, bot_id)
     return json.dumps(analytics, indent=2)
 
@@ -1451,6 +1502,7 @@ async def resource_bot_analytics(bot_id: str) -> str:
 async def resource_bot_knowledge_gaps(bot_id: str) -> str:
     """Auto-clustered list of missing knowledge topics based on user queries."""
     principal = await _current_principal()
+    _oauth.check_principal_scope(principal, "read")
     gaps = await mcp_inbox_service.discover_knowledge_gaps(principal, bot_id)
     return json.dumps(gaps, indent=2)
 
@@ -1459,6 +1511,7 @@ async def resource_bot_knowledge_gaps(bot_id: str) -> str:
 async def resource_help_center_articles(bot_id: str) -> str:
     """Live JSON catalog of all published Help Center articles and metrics for a chatbot."""
     principal = await _current_principal()
+    _oauth.check_principal_scope(principal, "read")
     articles = await mcp_kb_service.list_kb_articles(principal, bot_id)
     return json.dumps(articles, indent=2)
 
@@ -1469,8 +1522,12 @@ async def resource_bot_scorecard(bot_id: str) -> str:
     """Live 5-pillar performance scorecard and A-F letter grade for a chatbot."""
     principal = await _current_principal()
     _oauth.check_principal_scope(principal, "read")
+    await _oauth.require_bot_access(principal, bot_id)
+    user_dict = dict(principal)
+    if "auth_user_id" not in user_dict and "user_id" in user_dict:
+        user_dict["auth_user_id"] = user_dict["user_id"]
     from app.routers.analytics import analytics_scorecard
-    card = await analytics_scorecard(bot_id=bot_id, days=30, user=principal)
+    card = await analytics_scorecard(bot_id=bot_id, days=30, user=user_dict)
     return json.dumps(card, indent=2)
 
 
@@ -1495,7 +1552,7 @@ async def resource_dashboard_screenshots() -> str:
     if os.path.exists(manifest_path):
         with open(manifest_path, "r", encoding="utf-8") as f:
             items = json.load(f)
-    account = items[0].get("account", "katdamayantha@gmail.com") if items else "katdamayantha@gmail.com"
+    account = items[0].get("account", "demo") if items else "demo"
     return json.dumps({"account": account, "total": len(items), "screenshots": items}, indent=2)
 
 
@@ -1585,5 +1642,28 @@ def prompt_onboard_account_or_bot() -> str:
     )
 
 
+class _MCPRequestContextASGI:
+    """ASGI wrapper binding the incoming HTTP Request & per-request principal
+    cache into app.core.oauth ContextVars so IP allowlists, IP rate limiting,
+    and single-query principal caching work across FastMCP auth + tool calls."""
+
+    def __init__(self, inner_app: Any) -> None:
+        self._inner = inner_app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            req = StarletteRequest(scope)
+            tokens = _oauth.set_request_context(req)
+            try:
+                await self._inner(scope, receive, send)
+            finally:
+                _oauth.reset_request_context(tokens)
+        else:
+            await self._inner(scope, receive, send)
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._inner, item)
+
+
 # ASGI mount for streamable-HTTP transport
-mcp_asgi_app = mcp.streamable_http_app()
+mcp_asgi_app = _MCPRequestContextASGI(mcp.streamable_http_app())

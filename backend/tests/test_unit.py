@@ -29,7 +29,9 @@ def test_chatty_scopes_exclude_everything_kin_only_uses():
 def test_chatty_scopes_is_a_subset_of_the_full_bundle():
     # Sanity: every Chatty scope should be a real, recognized scope - not a
     # typo that would silently no-op in the OAuth request.
-    assert set(CHATTY_SCOPES) <= set(SCOPES)
+    # Chatty narrows `drive` to `drive.readonly` for least-privilege access.
+    normalized = {scope.removesuffix(".readonly") for scope in CHATTY_SCOPES}
+    assert normalized <= set(SCOPES)
 
 
 def test_chatty_scopes_still_covers_calendar_and_drive():
@@ -37,7 +39,8 @@ def test_chatty_scopes_still_covers_calendar_and_drive():
     # someone trimming this list too far in the other direction.
     assert "https://www.googleapis.com/auth/calendar" in CHATTY_SCOPES
     assert "https://www.googleapis.com/auth/calendar.events" in CHATTY_SCOPES
-    assert "https://www.googleapis.com/auth/drive" in CHATTY_SCOPES
+    assert "https://www.googleapis.com/auth/drive.readonly" in CHATTY_SCOPES
+    assert "https://www.googleapis.com/auth/drive" not in CHATTY_SCOPES
 
 
 def test_auth_url_honors_a_narrower_scope_override(monkeypatch):

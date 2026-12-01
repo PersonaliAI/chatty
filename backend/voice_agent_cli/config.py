@@ -10,7 +10,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
-DEFAULT_ORGANIZATION_EMAIL = "personaliai.com@gmail.com"
+# Default is None = dynamic multi-tenant resolution from bot_id -> chatty_bots -> owner.
+# Operators running a single-tenant worker may optionally pin VOICE_ORGANIZATION_EMAIL.
+DEFAULT_ORGANIZATION_EMAIL: str | None = None
 DEFAULT_LLM_MODEL = "gemini-2.5-flash"
 DEFAULT_GCP_LOCATION = "us-central1"
 
@@ -34,7 +36,7 @@ def _float_env(name: str, default: float) -> float:
 class VoiceSettings:
     """Validated runtime settings without ever logging secret values."""
 
-    organization_email: str
+    organization_email: str | None
     chatty_bot_id: str
     supabase_url: str
     supabase_secret_key: str
@@ -74,11 +76,13 @@ class VoiceSettings:
             else:
                 load_dotenv(override=False)
 
+        org_email = _env("VOICE_ORGANIZATION_EMAIL") or None
+
         return cls(
-            # Deliberately fixed: this local CLI has no universal-account or
-            # account-selector path. The only permitted Chatty owner is the
-            # personaliai.com Gmail account requested for this tool.
-            organization_email=DEFAULT_ORGANIZATION_EMAIL,
+            # Optional single-tenant email pin via VOICE_ORGANIZATION_EMAIL.
+            # When unset (None), OrganizationRepository resolves the tenant
+            # dynamically from bot_id -> chatty_bots -> owner user.
+            organization_email=org_email,
             chatty_bot_id=_env("CHATTY_BOT_ID"),
             supabase_url=_env("SUPABASE_URL"),
             supabase_secret_key=_env("SUPABASE_SECRET_KEY"),

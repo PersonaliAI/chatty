@@ -12,6 +12,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -259,6 +260,26 @@ async def _handle_affiliate_subscription_ended(user_id: str, event_name: str) ->
 
 
 _click_rate_limit: dict[str, list[float]] = {}
+_CLICK_RATE_LIMIT_MAX_KEYS = 5000
+_CLICK_RATE_LIMIT_SWEEP_INTERVAL = 120.0
+_last_click_rate_sweep = 0.0
+
+
+def _sweep_click_rate_limit(now: float) -> None:
+    """Periodically evict expired IP buckets and bound dict size against memory leaks."""
+    global _last_click_rate_sweep
+    if (now - _last_click_rate_sweep) < _CLICK_RATE_LIMIT_SWEEP_INTERVAL and len(_click_rate_limit) <= _CLICK_RATE_LIMIT_MAX_KEYS:
+        return
+    _last_click_rate_sweep = now
+    stale = [ip for ip, ts_list in _click_rate_limit.items() if not ts_list or (now - ts_list[-1]) >= 60]
+    for ip in stale:
+        _click_rate_limit.pop(ip, None)
+    if len(_click_rate_limit) > _CLICK_RATE_LIMIT_MAX_KEYS:
+        # Evict oldest buckets first
+        ordered = sorted(_click_rate_limit.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+        for ip, _ in ordered[: len(_click_rate_limit) - _CLICK_RATE_LIMIT_MAX_KEYS]:
+            _click_rate_limit.pop(ip, None)
+
 
 @router.post("/api/affiliate/click")
 async def record_affiliate_click(request: Request):
@@ -282,14 +303,20 @@ async def record_affiliate_click(request: Request):
     if not client_ip and request.client:
         client_ip = request.client.host
 
-    # 2. Rate limiting (max 60 clicks per IP per minute)
+    # 2. Rate limiting (max 60 clicks per IP per minute, bounded memory)
     now = time.time()
+    _sweep_click_rate_limit(now)
     if client_ip:
         recent = [t for t in _click_rate_limit.get(client_ip, []) if now - t < 60]
         if len(recent) >= 60:
+            _click_rate_limit[client_ip] = recent
             return {"ok": True, "filtered": "rate_limited"}
         recent.append(now)
         _click_rate_limit[client_ip] = recent
+        if len(_click_rate_limit) > _CLICK_RATE_LIMIT_MAX_KEYS:
+            ordered = sorted(_click_rate_limit.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+            for ip, _ in ordered[: len(_click_rate_limit) - _CLICK_RATE_LIMIT_MAX_KEYS]:
+                _click_rate_limit.pop(ip, None)
 
     ip_hash = hashlib.sha256(f"{AFFILIATE_IP_HASH_SALT}:{client_ip}".encode("utf-8")).hexdigest() if client_ip else None
 
@@ -363,6 +390,7 @@ def _allow_ephemeral_jobs() -> bool:
 
 
 _CLAIMED_IN_FLIGHT_EVENTS: dict[str, float] = {}
+_MAX_IN_FLIGHT_EVENTS = 10000
 
 def _check_and_mark_in_flight(key: str, ttl_seconds: float = 120.0) -> bool:
     """Returns True if claimed, False if already in flight (duplicate retry)."""
@@ -373,6 +401,10 @@ def _check_and_mark_in_flight(key: str, ttl_seconds: float = 120.0) -> bool:
 
     if key in _CLAIMED_IN_FLIGHT_EVENTS:
         return False
+    if len(_CLAIMED_IN_FLIGHT_EVENTS) >= _MAX_IN_FLIGHT_EVENTS:
+        oldest = sorted(_CLAIMED_IN_FLIGHT_EVENTS.items(), key=lambda kv: kv[1])
+        for old_k, _ in oldest[: len(_CLAIMED_IN_FLIGHT_EVENTS) - _MAX_IN_FLIGHT_EVENTS + 1]:
+            _CLAIMED_IN_FLIGHT_EVENTS.pop(old_k, None)
     _CLAIMED_IN_FLIGHT_EVENTS[key] = now + ttl_seconds
     return True
 
@@ -535,7 +567,7 @@ async def whatsapp_verify(request: Request):
         raise HTTPException(status_code=403, detail="Invalid verification request")
 
     # 1. Server-level fallback token
-    if WHATSAPP_VERIFY_TOKEN and token == WHATSAPP_VERIFY_TOKEN:
+    if WHATSAPP_VERIFY_TOKEN and hmac.compare_digest(token, WHATSAPP_VERIFY_TOKEN):
         return PlainTextResponse(challenge or "")
 
     # 2. Check per-bot verify token in database
@@ -862,7 +894,8 @@ async def whatsapp_receive(request: Request):
                 continue
 
             # HMAC-SHA256 signature verification
-            app_secret = bot.get("whatsapp_app_secret") or WHATSAPP_APP_SECRET
+            raw_wa_secret = bot.get("whatsapp_app_secret") or WHATSAPP_APP_SECRET
+            app_secret = decrypt_secret(str(raw_wa_secret or "")).strip() if raw_wa_secret else ""
             if not app_secret:
                 logger.error("WhatsApp webhook signature verification is not configured for bot %s", bot["id"])
                 raise HTTPException(status_code=503, detail="WhatsApp webhook signature verification is not configured")
@@ -933,8 +966,28 @@ async def whatsapp_receive(request: Request):
 
 
 
-def _verify_polar_signature(headers: Any, raw_body: bytes, secret: str) -> bool:
-    """Cryptographically verify Polar.sh webhook signatures.
+WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+
+
+def _is_fresh_webhook_timestamp(raw_ts: str, *, max_age_seconds: int = WEBHOOK_REPLAY_WINDOW_SECONDS, now: Optional[int] = None) -> bool:
+    """Validate that a Standard Webhooks / Svix Unix epoch timestamp is within +/- max_age_seconds."""
+    try:
+        ts_int = int(str(raw_ts or "").strip())
+    except ValueError:
+        return False
+    current_ts = int(time.time()) if now is None else int(now)
+    return abs(current_ts - ts_int) <= max_age_seconds
+
+
+def _verify_polar_signature(
+    headers: Any,
+    raw_body: bytes,
+    secret: str,
+    *,
+    max_age_seconds: int = WEBHOOK_REPLAY_WINDOW_SECONDS,
+    now: Optional[int] = None,
+) -> bool:
+    """Cryptographically verify Polar.sh webhook signatures with <= 300s timestamp replay guard.
 
     Supports both Standard Webhooks (webhook-id / webhook-timestamp / webhook-signature)
     with raw UTF-8 or base64-encoded secret keys, as well as direct HMAC-SHA256 hex digest.
@@ -946,7 +999,11 @@ def _verify_polar_signature(headers: Any, raw_body: bytes, secret: str) -> bool:
     wh_ts = headers.get("webhook-timestamp") or headers.get("svix-timestamp") or ""
     wh_sig = headers.get("webhook-signature") or headers.get("svix-signature") or ""
 
-    if wh_id and wh_ts and wh_sig:
+    if wh_id or wh_ts or wh_sig:
+        if not (wh_id and wh_ts and wh_sig):
+            return False
+        if not _is_fresh_webhook_timestamp(wh_ts, max_age_seconds=max_age_seconds, now=now):
+            return False
         signed_content = f"{wh_id}.{wh_ts}.".encode("utf-8") + raw_body
         key_candidates: list[bytes] = [clean_secret.encode("utf-8")]
         stripped = clean_secret.removeprefix("whsec_").removeprefix("polar_whs_")
@@ -965,6 +1022,7 @@ def _verify_polar_signature(headers: Any, raw_body: bytes, secret: str) -> bool:
                 version, sig = part.split(",", 1)
                 if version == "v1" and hmac.compare_digest(sig, expected):
                     return True
+        return False
 
     hex_sig = headers.get("x-polar-signature") or headers.get("x-signature") or ""
     if hex_sig:
@@ -1047,6 +1105,22 @@ async def webhook_polar(request: Request):
 
     wh_id_header = request.headers.get("webhook-id") or request.headers.get("svix-id")
     event_id = str(wh_id_header) if wh_id_header else _lemon_event_id(data, event_name)
+
+    # Idempotency guard: short-circuit already-processed Polar event_ids before mutating billing state
+    if event_id:
+        try:
+            existing_evt = await run_db(
+                lambda: supabase.table("lemon_events")
+                .select("event_id")
+                .eq("event_id", event_id)
+                .limit(1)
+                .execute()
+            )
+            if existing_evt and isinstance(existing_evt.data, list) and len(existing_evt.data) > 0:
+                logger.info("Skipping already-processed Polar.sh billing webhook event")
+                return {"status": "duplicate", "duplicate": True}
+        except Exception:
+            logger.debug("Polar idempotency lookup skipped; continuing with upsert", exc_info=True)
 
     product_obj = obj.get("product") or {}
     product_id = str(obj.get("product_id") or product_obj.get("id") or "")
@@ -1416,9 +1490,19 @@ async def webhook_lemonsqueezy(request: Request):
 # ---------------------------------------------------------------------------
 
 
-def _verify_svix_signature(svix_id: str, svix_timestamp: str, raw_body: bytes,
-                           svix_signature_header: str, secret: str) -> bool:
+def _verify_svix_signature(
+    svix_id: str,
+    svix_timestamp: str,
+    raw_body: bytes,
+    svix_signature_header: str,
+    secret: str,
+    *,
+    max_age_seconds: int = WEBHOOK_REPLAY_WINDOW_SECONDS,
+    now: Optional[int] = None,
+) -> bool:
     if not secret or not svix_id or not svix_timestamp or not svix_signature_header:
+        return False
+    if not _is_fresh_webhook_timestamp(svix_timestamp, max_age_seconds=max_age_seconds, now=now):
         return False
     try:
         secret_bytes = base64.b64decode(secret.removeprefix("whsec_"))
@@ -1536,7 +1620,7 @@ async def instagram_or_messenger_verify(request: Request):
     if mode != "subscribe" or not token:
         raise HTTPException(status_code=403, detail="Invalid verification request")
 
-    if token in {t for t in (INSTAGRAM_VERIFY_TOKEN, MESSENGER_VERIFY_TOKEN) if t}:
+    if any(hmac.compare_digest(token, t) for t in (INSTAGRAM_VERIFY_TOKEN, MESSENGER_VERIFY_TOKEN) if t):
         return PlainTextResponse(challenge or "")
 
     try:
@@ -1566,6 +1650,7 @@ async def instagram_receive(request: Request):
         return {"ok": True}
 
     entries = body.get("entry", [])
+    matched_any = False
     for entry in entries:
         page_id = str(entry.get("id") or "").strip()
         bot = None
@@ -1580,10 +1665,9 @@ async def instagram_receive(request: Request):
                 bot = await find_bot_by_omnichannel_field(supabase, "whatsapp_phone_number_id", page_id)
 
         if not bot:
-            res = await run_db(lambda: supabase.table("chatty_bots").select("*").limit(1).execute())
-            if not res.data:
-                continue
-            bot = unpack_omnichannel_bot_row(res.data[0])
+            logger.warning("Ignoring Meta webhook for unmatched page_id=%r", page_id[:64])
+            continue
+        matched_any = True
 
         obj_type = str(body.get("object") or "").lower()
         is_instagram = (not is_messenger_route) and (entry.get("messaging") is None or "instagram" in obj_type)
@@ -1593,9 +1677,11 @@ async def instagram_receive(request: Request):
             or bot.get("whatsapp_app_secret")
             or (INSTAGRAM_APP_SECRET if is_instagram else MESSENGER_APP_SECRET)
         )
-        app_secret = decrypt_secret(str(raw_secret or "")) if raw_secret else ""
-        if app_secret and not verify_instagram_signature(raw_body, sig_header, app_secret):
-            raise HTTPException(status_code=401, detail="Invalid signature")
+        app_secret = decrypt_secret(str(raw_secret or "")).strip() if raw_secret else ""
+        if not app_secret:
+            raise HTTPException(status_code=503, detail="Meta app secret is not configured for this bot")
+        if not sig_header or not verify_instagram_signature(raw_body, sig_header, app_secret):
+            raise HTTPException(status_code=401, detail="Invalid or missing Meta signature")
 
         raw_token = (
             (bot.get("instagram_access_token") if is_instagram else (bot.get("messenger_access_token") or bot.get("instagram_access_token")))
@@ -1622,7 +1708,7 @@ async def instagram_receive(request: Request):
                     safe_att_url = att_url.replace("\r", "").replace("\n", "")[:200]
                     try:
                         await ssrf.assert_safe_url_async(att_url)
-                        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+                        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
                             m_resp = await ssrf.request_async(client, "GET", att_url)
                             if m_resp.status_code == 200 and len(m_resp.content) <= 20 * 1024 * 1024:
                                 media_bytes = m_resp.content
@@ -1646,6 +1732,8 @@ async def instagram_receive(request: Request):
                     access_token=access_token or "",
                 )
 
+    if entries and not matched_any:
+        return {"status": "ignored"}
     return {"ok": True}
 
 
@@ -1667,7 +1755,7 @@ async def tiktok_verify(request: Request):
         # TikTok Business webhooks sometimes send only `?challenge=<str>` on GET verification
         return PlainTextResponse(challenge)
 
-    if TIKTOK_VERIFY_TOKEN and token == TIKTOK_VERIFY_TOKEN:
+    if TIKTOK_VERIFY_TOKEN and token and hmac.compare_digest(token, TIKTOK_VERIFY_TOKEN):
         return PlainTextResponse(challenge)
 
     try:
@@ -1682,7 +1770,7 @@ async def tiktok_verify(request: Request):
 
 @router.post("/webhook/tiktok")
 async def tiktok_receive(request: Request):
-    """Inbound TikTok Business Messaging webhook with HMAC-SHA256 verification."""
+    """Inbound TikTok Business Messaging webhook with fail-closed HMAC-SHA256 verification."""
     raw_body = await request.body()
     sig_header = (
         request.headers.get("tiktok-signature")
@@ -1698,6 +1786,31 @@ async def tiktok_receive(request: Request):
     # Respond immediately to TikTok POST URL verification challenges
     if isinstance(payload, dict) and payload.get("challenge") and not payload.get("event") and not payload.get("content") and not payload.get("data"):
         return {"challenge": payload["challenge"]}
+
+    # Parse inbound envelope first (without performing outbound media fetches before auth!)
+    inbound_preview = normalize_tiktok_message(payload)
+    if not inbound_preview:
+        return {"ok": True}
+
+    bot_id_param = request.query_params.get("bot_id", "").strip()
+    bot = None
+    if bot_id_param:
+        res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id_param).limit(1).execute())
+        if res.data:
+            bot = unpack_omnichannel_bot_row(res.data[0])
+    if not bot and inbound_preview.recipient_id and inbound_preview.recipient_id != "tiktok_business":
+        bot = await find_bot_by_omnichannel_field(supabase, "tiktok_business_id", inbound_preview.recipient_id)
+        if not bot:
+            bot = await find_bot_by_omnichannel_field(supabase, "tiktok_open_id", inbound_preview.recipient_id)
+    if not bot:
+        return {"status": "ignored"}
+
+    raw_secret = bot.get("tiktok_client_secret") or TIKTOK_CLIENT_SECRET
+    client_secret = decrypt_secret(str(raw_secret or "")).strip() if raw_secret else ""
+    if not client_secret:
+        raise HTTPException(status_code=503, detail="TikTok client secret is not configured for this bot")
+    if not sig_header or not verify_tiktok_signature(raw_body, sig_header, client_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing TikTok signature")
 
     content_obj = {}
     if isinstance(payload.get("content"), str):
@@ -1733,27 +1846,6 @@ async def tiktok_receive(request: Request):
     if not inbound:
         return {"ok": True}
 
-    bot_id_param = request.query_params.get("bot_id", "").strip()
-    bot = None
-    if bot_id_param:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id_param).limit(1).execute())
-        if res.data:
-            bot = unpack_omnichannel_bot_row(res.data[0])
-    if not bot and inbound.recipient_id:
-        bot = await find_bot_by_omnichannel_field(supabase, "tiktok_business_id", inbound.recipient_id)
-        if not bot:
-            bot = await find_bot_by_omnichannel_field(supabase, "tiktok_open_id", inbound.recipient_id)
-    if not bot:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").limit(1).execute())
-        if not res.data:
-            return {"ok": True}
-        bot = unpack_omnichannel_bot_row(res.data[0])
-
-    raw_secret = bot.get("tiktok_client_secret") or TIKTOK_CLIENT_SECRET
-    client_secret = decrypt_secret(str(raw_secret or "")) if raw_secret else ""
-    if client_secret and not verify_tiktok_signature(raw_body, sig_header, client_secret):
-        raise HTTPException(status_code=401, detail="Invalid TikTok signature")
-
     access_token = decrypt_secret(str(bot.get("tiktok_access_token") or ""))
     owner_res = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot["user_id"]).limit(1).execute())
     if not owner_res.data:
@@ -1779,24 +1871,23 @@ TELEGRAM_SECRET_TOKEN = os.environ.get("TELEGRAM_SECRET_TOKEN", "")
 @router.post("/webhook/telegram")
 @router.post("/webhook/telegram/{path_bot_id}")
 async def telegram_receive(request: Request, path_bot_id: str | None = None):
-    """Inbound Telegram Bot webhook handler."""
+    """Inbound Telegram Bot webhook handler (fail-closed secret token, explicit bot routing)."""
     bot_id = (path_bot_id or request.query_params.get("bot_id") or "").strip()
     secret_header = request.headers.get("x-telegram-bot-api-secret-token", "")
 
-    if bot_id:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id).limit(1).execute())
-    else:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").not_.is_("telegram_bot_token", "null").limit(1).execute())
+    if not bot_id:
+        raise HTTPException(status_code=404, detail="Bot not found")
 
+    res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id).limit(1).execute())
     if not res.data:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").limit(1).execute())
-        if not res.data:
-            return {"ok": True}
+        raise HTTPException(status_code=404, detail="Bot not found")
 
     bot = unpack_omnichannel_bot_row(res.data[0])
-    expected_secret = bot.get("telegram_secret_token") or TELEGRAM_SECRET_TOKEN
-    if expected_secret and not verify_telegram_secret(secret_header, expected_secret):
-        raise HTTPException(status_code=401, detail="Invalid Telegram secret token")
+    expected_secret = decrypt_secret(str(bot.get("telegram_secret_token") or "")).strip() or TELEGRAM_SECRET_TOKEN.strip()
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Telegram secret token is not configured for this bot")
+    if not secret_header or not verify_telegram_secret(secret_header, expected_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing Telegram secret token")
 
     bot_token = decrypt_secret(bot.get("telegram_bot_token") or "") or TELEGRAM_BOT_TOKEN
     owner_res = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot["user_id"]).limit(1).execute())
@@ -1867,7 +1958,7 @@ TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 @router.post("/webhook/sms")
 @router.post("/webhook/sms/{path_bot_id}")
 async def twilio_sms_receive(request: Request, path_bot_id: str | None = None):
-    """Inbound Twilio SMS webhook with cryptographic signature verification."""
+    """Inbound Twilio SMS webhook with fail-closed cryptographic signature verification."""
     from fastapi.responses import Response
 
     form_data = dict(await request.form())
@@ -1882,16 +1973,19 @@ async def twilio_sms_receive(request: Request, path_bot_id: str | None = None):
     elif to_number:
         res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("twilio_phone_number", to_number).limit(1).execute())
     else:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").limit(1).execute())
+        raise HTTPException(status_code=404, detail="Bot not found")
 
     if not res.data:
-        return Response(content="<Response></Response>", media_type="application/xml")
+        raise HTTPException(status_code=404, detail="Bot not found")
 
     bot = unpack_omnichannel_bot_row(res.data[0])
-    auth_token = decrypt_secret(bot.get("twilio_auth_token") or "") or TWILIO_AUTH_TOKEN
-    if auth_token and sig_header:
-        if not verify_twilio_signature(full_url, form_data, sig_header, auth_token):
-            raise HTTPException(status_code=401, detail="Invalid Twilio signature")
+    auth_token = decrypt_secret(bot.get("twilio_auth_token") or "").strip() or TWILIO_AUTH_TOKEN.strip()
+    if not auth_token:
+        raise HTTPException(status_code=503, detail="Twilio auth token is not configured for this bot")
+    if not sig_header:
+        raise HTTPException(status_code=401, detail="Missing X-Twilio-Signature header")
+    if not verify_twilio_signature(full_url, form_data, sig_header, auth_token):
+        raise HTTPException(status_code=401, detail="Invalid Twilio signature")
 
     owner_res = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot["user_id"]).limit(1).execute())
     if not owner_res.data:
@@ -1940,10 +2034,8 @@ EMAIL_INBOUND_SECRET = os.environ.get("RESEND_INBOUND_WEBHOOK_SECRET", "")
 
 @router.post("/webhook/email/inbound")
 async def email_inbound_receive(request: Request):
-    """Inbound general customer support email webhook."""
+    """Inbound general customer support email webhook (fail-closed secret & explicit bot routing)."""
     auth_header = request.headers.get("authorization", "") or request.headers.get("x-webhook-secret", "")
-    if EMAIL_INBOUND_SECRET and not verify_email_webhook_secret(auth_header, EMAIL_INBOUND_SECRET):
-        raise HTTPException(status_code=401, detail="Invalid email webhook authorization")
 
     try:
         payload = await request.json()
@@ -1951,15 +2043,36 @@ async def email_inbound_receive(request: Request):
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
     bot_id = request.query_params.get("bot_id", "").strip()
+    bot = None
     if bot_id:
         res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id).limit(1).execute())
+        if res.data:
+            bot = unpack_omnichannel_bot_row(res.data[0])
     else:
-        res = await run_db(lambda: supabase.table("chatty_bots").select("*").limit(1).execute())
+        to_field = payload.get("to") if isinstance(payload, dict) else None
+        to_candidates = [to_field] if isinstance(to_field, str) else (to_field if isinstance(to_field, list) else [])
+        for raw_to in to_candidates:
+            addr = str(raw_to or "").strip()
+            if "<" in addr and ">" in addr:
+                addr = addr.split("<", 1)[1].split(">", 1)[0].strip()
+            if addr:
+                res = await run_db(lambda a=addr: supabase.table("chatty_bots").select("*").eq("email_support_address", a).limit(1).execute())
+                if res.data:
+                    bot = unpack_omnichannel_bot_row(res.data[0])
+                    break
 
-    if not res.data:
-        return {"ok": True, "skipped": "no_bot"}
+    expected_secret = (
+        (decrypt_secret(str(bot.get("email_webhook_secret") or "")).strip() if bot else "")
+        or EMAIL_INBOUND_SECRET.strip()
+    )
+    if not expected_secret:
+        raise HTTPException(status_code=503, detail="Email inbound webhook secret is not configured")
+    if not auth_header or not verify_email_webhook_secret(auth_header, expected_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing email webhook authorization")
 
-    bot = res.data[0]
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not found")
+
     owner_res = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot["user_id"]).limit(1).execute())
     if not owner_res.data:
         return {"ok": True, "skipped": "no_owner"}

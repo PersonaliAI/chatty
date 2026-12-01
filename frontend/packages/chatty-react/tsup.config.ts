@@ -7,11 +7,13 @@ const packageDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendNodeModules = path.resolve(packageDir, "../../node_modules");
 
 export default defineConfig([
-  // 1. Standalone bundle for widget.js Shadow DOM
+  // 1. Standalone IIFE bundle for widget.js Shadow DOM (isolated from npm dist/)
   {
     entry: {
       "chatty-app": "src/standalone.tsx",
     },
+    outDir: "dist-standalone",
+    clean: true,
     format: ["iife"],
     sourcemap: false,
     minify: true,
@@ -19,19 +21,11 @@ export default defineConfig([
     define: {
       "process.env.NODE_ENV": '"production"',
     },
-    // The package is built from its own workspace directory, while the
-    // LiveKit component package is resolved from the frontend workspace.
-    // Without a single canonical React path, esbuild can embed two copies of
-    // React in the IIFE. LiveKit hooks then run against a different React
-    // dispatcher than the renderer and fail with `useContext` reading null
-    // as soon as the voice surface mounts.
+    // Keep a single canonical React path so LiveKit hooks inside the IIFE
+    // never bind to a duplicate React dispatcher.
     esbuildOptions: (options) => {
       options.alias = {
         ...(options.alias ?? {}),
-        // The shared voice panel is authored in the Next app and uses the
-        // same @/* imports as the dashboard preview. Keep the standalone
-        // widget on that exact source instead of maintaining a second voice
-        // implementation.
         "@": path.resolve(packageDir, "../../src"),
         react: path.join(frontendNodeModules, "react"),
         "react/jsx-runtime": path.join(frontendNodeModules, "react/jsx-runtime.js"),
@@ -43,35 +37,58 @@ export default defineConfig([
     },
     noExternal: [/.*/],
     onSuccess: async () => {
-      const srcJs = path.resolve("dist/chatty-app.global.js");
-      const destJs = path.resolve("../../public/chatty-app.js");
+      const srcJs = path.resolve(packageDir, "dist-standalone/chatty-app.global.js");
+      const destJs = path.resolve(packageDir, "../../public/chatty-app.js");
       if (fs.existsSync(srcJs)) {
         fs.copyFileSync(srcJs, destJs);
-        fs.copyFileSync(srcJs, path.resolve("../../public/chatty-app.global.js"));
       }
-      const srcCss = path.resolve("dist/chatty-app.css");
-      const destCss = path.resolve("../../public/chatty-app.css");
+      const srcCss = path.resolve(packageDir, "dist-standalone/chatty-app.css");
+      const destCss = path.resolve(packageDir, "../../public/chatty-app.css");
       if (fs.existsSync(srcCss)) {
         fs.copyFileSync(srcCss, destCss);
       }
     },
   },
-  // 2. Official React library package (Script Method)
+  // 2. Official React library package with tree-shakable subpath exports
   {
     entry: {
       index: "src/index.ts",
+      voice: "src/voice.ts",
+      chat: "src/chat.ts",
+      cards: "src/cards.ts",
     },
+    outDir: "dist",
     format: ["esm", "cjs"],
     dts: true,
     sourcemap: true,
-    clean: false,
+    splitting: true,
+    treeshake: false,
+    clean: true,
     minify: false,
-    external: ["react", "react-dom", "@livekit/components-react", "@livekit/components-styles", "livekit-client"],
+    external: [
+      "react",
+      "react-dom",
+      "@livekit/components-react",
+      "@livekit/components-styles",
+      "livekit-client",
+    ],
     esbuildOptions: (options) => {
       options.alias = {
         ...(options.alias ?? {}),
         "@": path.resolve(packageDir, "../../src"),
       };
+    },
+    onSuccess: async () => {
+      const distVoiceCss = path.resolve(packageDir, "dist/voice.css");
+      const distStylesCss = path.resolve(packageDir, "dist/styles.css");
+      if (fs.existsSync(distVoiceCss)) {
+        fs.copyFileSync(distVoiceCss, distStylesCss);
+      } else {
+        const srcVoiceCss = path.resolve(packageDir, "src/voice-agent.css");
+        if (fs.existsSync(srcVoiceCss)) {
+          fs.copyFileSync(srcVoiceCss, distStylesCss);
+        }
+      }
     },
   },
 ]);

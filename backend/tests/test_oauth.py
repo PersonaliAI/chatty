@@ -339,9 +339,21 @@ def test_create_bot_requires_oauth_not_api_key():
     assert "OAuth2" in r.json()["detail"]
 
 
-def test_register_client_public_client_without_initial_token():
+def test_register_client_fails_closed_without_initial_token_by_default(monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.delenv("OAUTH_ALLOW_OPEN_DCR", raising=False)
+    with patch.object(oauth_router, "OAUTH_DCR_INITIAL_ACCESS_TOKEN", None):
+        r = client.post("/oauth/register", json={
+            "client_name": "Claude Desktop",
+            "redirect_uris": ["http://localhost:54321/callback"],
+        })
+    assert r.status_code == 403
+
+
+def test_register_client_public_client_without_initial_token(monkeypatch):
     client = TestClient(main.app)
     query = _mock_insert_result({"id": "row-1"})
+    monkeypatch.setenv("OAUTH_ALLOW_OPEN_DCR", "true")
     with patch.object(oauth_router, "OAUTH_DCR_INITIAL_ACCESS_TOKEN", None):
         with patch.object(oauth.supabase, "table", return_value=query):
             r = client.post("/oauth/register", json={

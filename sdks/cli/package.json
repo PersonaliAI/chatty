@@ -1,0 +1,39 @@
+{
+  "name": "@personaliai/chatty-cli",
+  "version": "1.0.0",
+  "description": "Official Developer CLI for the Chatty Enterprise AI platform (bot config-as-code pull/push, template & plugin manifest validation, Contact Identity JWT minting, and Standard Webhooks verification).",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "chatty": "./bin/chatty.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "chatty",
+    "cli",
+    "personaliai",
+    "ai",
+    "chatbot",
+    "webhooks",
+    "plugins",
+    "mcp"
+  ],
+  "homepage": "https://github.com/PersonaliAI/chatty/tree/main/sdks/cli",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PersonaliAI/chatty.git",
+    "directory": "sdks/cli"
+  },
+  "scripts": {
+    "test": "node --test test/cli.test.mjs"
+  },
+  "dependencies": {}
+}

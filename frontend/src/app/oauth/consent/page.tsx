@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { createClient } from "@/lib/supabase/client";
 import { BACKEND_URL } from "@/lib/backend-client";
+import { isSafeOAuthRedirectUrl } from "@/lib/safe-url";
 
 type ConsentInfo = {
   client_name: string;
@@ -46,6 +47,11 @@ function OAuthConsentInner() {
     (async () => {
       if (!clientId || !redirectUri) {
         setError("This link is missing required parameters - go back to the app you were connecting and try again.");
+        setLoading(false);
+        return;
+      }
+      if (!isSafeOAuthRedirectUrl(redirectUri)) {
+        setError("Invalid OAuth redirect URL. Only https:// or loopback http://localhost / http://127.0.0.1 URLs are allowed.");
         setLoading(false);
         return;
       }
@@ -95,6 +101,9 @@ function OAuthConsentInner() {
       });
       if (!res.ok) throw new Error(await friendlyError(res));
       const { redirect_url } = await res.json();
+      if (!isSafeOAuthRedirectUrl(redirect_url)) {
+        throw new Error("Refused to redirect to an unsafe OAuth redirect URL.");
+      }
       window.location.href = redirect_url;
     } catch (err) {
       setDeciding(null);

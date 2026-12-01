@@ -153,19 +153,28 @@ import { NotificationsTab } from "./tabs/NotificationsTab";
 import { AuditLogTab } from "./tabs/AuditLogTab";
 import { McpTab } from "./tabs/McpTab";
 import { DeveloperTab } from "./tabs/DeveloperTab";
-import { BillingTab, type BillingInfo } from "./tabs/BillingTab";
+import type { BillingInfo } from "./tabs/BillingTab";
 import { AdminAffiliatesTab } from "./tabs/AdminAffiliatesTab";
-import { IntegrationsTab } from "./tabs/IntegrationsTab";
-import { MeetingsTab } from "./tabs/MeetingsTab";
-import { OrdersTab } from "./tabs/OrdersTab";
 import { HomeTab } from "./tabs/HomeTab";
-import { WorkspaceTab } from "./tabs/WorkspaceTab";
 import { PlaygroundTab } from "./tabs/PlaygroundTab";
-import { CustomizerTab } from "./tabs/CustomizerTab";
 import { KnowledgeTab } from "./tabs/KnowledgeTab";
-import { SettingsTab } from "./tabs/SettingsTab";
-import { VoiceAgentTab } from "./tabs/VoiceAgentTab";
-import { FlowManager } from "@/app/flow/flow-builder/flow-manager";
+import { ChattyErrorBoundary } from "@/components/error-boundary";
+
+const TabLoadingFallback = () => (
+  <div className="flex items-center justify-center py-20 text-neutral-400">
+    <Loader2 className="size-5 animate-spin" />
+  </div>
+);
+
+const IntegrationsTab = dynamic(() => import("./tabs/IntegrationsTab").then((m) => m.IntegrationsTab), { loading: TabLoadingFallback });
+const MeetingsTab = dynamic(() => import("./tabs/MeetingsTab").then((m) => m.MeetingsTab), { loading: TabLoadingFallback });
+const VoiceAgentTab = dynamic(() => import("./tabs/VoiceAgentTab").then((m) => m.VoiceAgentTab), { ssr: false, loading: TabLoadingFallback });
+const BillingTab = dynamic(() => import("./tabs/BillingTab").then((m) => m.BillingTab), { loading: TabLoadingFallback });
+const CustomizerTab = dynamic(() => import("./tabs/CustomizerTab").then((m) => m.CustomizerTab), { loading: TabLoadingFallback });
+const SettingsTab = dynamic(() => import("./tabs/SettingsTab").then((m) => m.SettingsTab), { loading: TabLoadingFallback });
+const OrdersTab = dynamic(() => import("./tabs/OrdersTab").then((m) => m.OrdersTab), { loading: TabLoadingFallback });
+const WorkspaceTab = dynamic(() => import("./tabs/WorkspaceTab").then((m) => m.WorkspaceTab), { loading: TabLoadingFallback });
+const FlowManager = dynamic(() => import("@/app/flow/flow-builder/flow-manager").then((m) => m.FlowManager), { ssr: false, loading: TabLoadingFallback });
 
 // Section Colors rows whose "text" property is really an icon/dot color
 // (no separate typed text on a button or a launcher circle).
@@ -4807,7 +4816,13 @@ const [previewView, setPreviewView] = useState<"live" | "chat">("live");
           </div>
         )}
         {activeTab === "flow_builder" && botId ? (
-          <FlowManager botId={botId} embedded onOpenSidebar={() => setSidebarOpen(true)} />
+          <ChattyErrorBoundary
+            resetKey="flow_builder"
+            title="Flow Builder encountered an error"
+            description="Your saved automation flows are safe. Click Try again to reload the editor."
+          >
+            <FlowManager botId={botId} embedded onOpenSidebar={() => setSidebarOpen(true)} />
+          </ChattyErrorBoundary>
         ) : (
           <>
         {/* Header bar */}
@@ -4995,6 +5010,11 @@ const [previewView, setPreviewView] = useState<"live" | "chat">("live");
             return null;
           })()}
           
+          <ChattyErrorBoundary
+            resetKey={activeTab}
+            title="This tab ran into an unexpected error"
+            description="Your sidebar and other tabs are unaffected. Click Try again to reload this tab."
+          >
           {/* TAB 1: OVERVIEW */}
           {activeTab === "home" && (
             <>
@@ -5779,6 +5799,7 @@ const [previewView, setPreviewView] = useState<"live" | "chat">("live");
           {activeTab === "campaigns" && (
             <CampaignsUI botId={botId} color={primaryColor} fetchBackend={fetchWithFallback} />
           )}
+          </ChattyErrorBoundary>
 
         </div>
           </>

@@ -473,7 +473,7 @@ async def start_flow_oauth(request: Request, body: FlowOAuthStartRequest, user: 
             raise HTTPException(status_code=503, detail="Microsoft OAuth is not configured")
         from plugins import microsoft_integrations as microsoft
         state = _mint_state(user["auth_user_id"], origin_url=origin, redirect_path=body.redirect_path)
-        return {"url": microsoft.auth_url(state)}
+        return {"url": microsoft.auth_url(state, scopes=microsoft.CHATTY_MS_SCOPES)}
     raise HTTPException(status_code=400, detail="This provider uses a credential connection")
 
 

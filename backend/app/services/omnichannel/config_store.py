@@ -79,11 +79,11 @@ EXTENDED_DEFAULTS: dict[str, Any] = {
 
 
 def _looks_encrypted(val: str) -> bool:
-    return val.startswith("gAAAA") and len(val) > 60
+    return (val.startswith("v2:") and len(val) > 30) or (val.startswith("gAAAA") and len(val) > 60)
 
 
 def ensure_encrypted(value: Optional[str]) -> Optional[str]:
-    """Encrypt a secret token if non-empty and not already Fernet-encrypted."""
+    """Encrypt a secret token if non-empty and not already AES-256-GCM or Fernet encrypted."""
     if value is None:
         return None
     clean = str(value).strip()

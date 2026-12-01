@@ -22,9 +22,10 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, HttpUrl
 
 import asyncio
+from app.core import security as _sec
 from app.core.ssrf import assert_safe_url_async
 from app.core.clients import supabase
-from app.core.config import ADMIN_BYPASS_EMAILS, FRONTEND_URL, FUNCTION_SECRET
+from app.core.config import ADMIN_BYPASS_EMAILS, FRONTEND_URL, FUNCTION_SECRET, require_function_secret
 from app.core.db import run_db
 from app.core.deps import require_user
 
@@ -37,13 +38,14 @@ DEMO_WIDGET_TOKEN_TTL = 3600  # 1 hour for prospect playground sessions
 
 
 def _mint_demo_widget_token(bot_id: str) -> str:
+    secret = require_function_secret()
     payload = {
         "bot_id": bot_id,
         "verified": True,
         "demo": True,
         "exp": int(time.time()) + DEMO_WIDGET_TOKEN_TTL,
     }
-    return jwt.encode(payload, FUNCTION_SECRET, algorithm="HS256")
+    return jwt.encode(payload, secret, algorithm="HS256")
 
 
 
@@ -332,9 +334,8 @@ async def create_instant_sandbox_bot(
     if not raw_url.startswith(("http://", "https://")):
         raw_url = f"https://{raw_url}"
 
-    # Extract client IP for rate limiting & abuse prevention
-    forwarded = request.headers.get("x-forwarded-for")
-    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    # Extract client IP for rate limiting & abuse prevention (consistent last-hop parsing)
+    client_ip = _sec._client_ip(request)
     _check_sandbox_rate_limit(client_ip)
 
     # SSRF verification to block internal/loopback/private IP ranges

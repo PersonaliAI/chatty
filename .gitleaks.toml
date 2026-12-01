@@ -1,0 +1,52 @@
+title = "Chatty Enterprise Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "chatty-api-key"
+description = "Chatty Secret API Key (chatty_sk_...)"
+regex = '''chatty_sk_[A-Za-z0-9_-]{24,}'''
+keywords = ["chatty_sk_"]
+
+[[rules]]
+id = "chatty-oauth-token"
+description = "Chatty OAuth Access or Refresh Token (chatty_oat_ / chatty_ort_)"
+regex = '''chatty_o[ar]t_[A-Za-z0-9_-]{24,}'''
+keywords = ["chatty_oat_", "chatty_ort_"]
+
+[[rules]]
+id = "chatty-oauth-client-secret"
+description = "Chatty OAuth Client Secret (chatty_secret_...)"
+regex = '''chatty_secret_[A-Za-z0-9_-]{24,}'''
+keywords = ["chatty_secret_"]
+
+[[rules]]
+id = "supabase-secret-key"
+description = "Supabase Server Secret Key (sb_secret_...)"
+regex = '''sb_secret_[A-Za-z0-9_-]{20,}'''
+keywords = ["sb_secret_"]
+
+[allowlist]
+description = "Allow documented example placeholders and deterministic CI test-only dummy keys"
+paths = [
+  '''^\.env\.example$''',
+  '''^backend/\.env\.example$''',
+  '''^backend/env\.yaml\.example$''',
+  '''^backend/voice_agent_cli/\.env\.example$''',
+  '''^frontend/\.env\.example$''',
+  '''^backend/tests/''',
+  '''^backend/voice_agent_cli/tests/''',
+  '''^frontend/scripts/test-''',
+  '''^docs/''',
+]
+regexes = [
+  '''kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=''',
+  '''sb_secret_REPLACE_ME''',
+  '''chatty_sk_your_api_key_here''',
+  '''chatty_sk_\.\.\.''',
+  '''ck_x{20,}''',
+  '''cs_x{20,}''',
+  '''REPLACE_ME''',
+  '''dummy-anon-key-for-build''',
+]

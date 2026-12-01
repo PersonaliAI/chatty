@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+import json
 
 from app.core import security as _sec
 from app.core.clients import supabase
@@ -76,13 +78,18 @@ async def health_check(request: Request):
     summary="Readiness check",
     description="Returns whether the selected provider contract is ready to receive traffic.",
 )
-async def readiness_check(request: Request):
-    # Compatibility endpoint for existing hosts.  It must share the same
-    # dependency-aware semantics as /ready rather than reporting a false
-    # positive during a broken configuration rollout.
-    payload = await readinesscheck()
+async def readiness_check(request: Request) -> JSONResponse:
+    # Compatibility endpoint for existing hosts. It must share the same
+    # dependency-aware semantics and HTTP 200/503 status code as /ready.
+    result = await readinesscheck()
+    if isinstance(result, JSONResponse):
+        payload = json.loads(result.body.decode("utf-8"))
+        status_code = result.status_code
+    else:
+        payload = dict(result)
+        status_code = 200 if payload.get("status") == "ready" else 503
     payload["request_id"] = _sec.get_request_id(request)
-    return payload
+    return JSONResponse(content=payload, status_code=status_code)
 
 
 # ---------------------------------------------------------------------------

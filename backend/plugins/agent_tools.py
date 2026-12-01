@@ -11,6 +11,7 @@ never select those tools, and has been removed.
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import logging
@@ -78,6 +79,20 @@ CONSUMER_EMAIL_DOMAINS: frozenset[str] = frozenset({
 })
 
 _IN_MEMORY_OTP: dict[str, dict[str, Any]] = {}
+_MAX_IN_MEMORY_OTP = 5000
+_OTP_MAX_ATTEMPTS = 5
+
+
+def _prune_in_memory_otp(now: Optional[float] = None) -> None:
+    """Evict expired OTP entries and strictly bound _IN_MEMORY_OTP size."""
+    ts = now if now is not None else time.time()
+    expired = [k for k, v in _IN_MEMORY_OTP.items() if float(v.get("expires_at", 0)) <= ts]
+    for k in expired:
+        _IN_MEMORY_OTP.pop(k, None)
+    if len(_IN_MEMORY_OTP) >= _MAX_IN_MEMORY_OTP:
+        oldest = sorted(_IN_MEMORY_OTP.items(), key=lambda kv: float(kv[1].get("expires_at", 0)))
+        for k, _ in oldest[: len(_IN_MEMORY_OTP) - _MAX_IN_MEMORY_OTP + 1]:
+            _IN_MEMORY_OTP.pop(k, None)
 
 
 def _otp_cache_key(bot_id: str, session_id: str, email: str) -> str:
@@ -85,9 +100,27 @@ def _otp_cache_key(bot_id: str, session_id: str, email: str) -> str:
     return f"chatty:otp:{bot_id}:{session_id}:{clean_email}"
 
 
+async def _delete_booking_otp(bot_id: str, session_id: str, email: str) -> None:
+    """Purge OTP state from both in-memory store and Upstash Redis."""
+    key = _otp_cache_key(bot_id, session_id, email)
+    _IN_MEMORY_OTP.pop(key, None)
+    try:
+        from app.core.security import UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN, _get_upstash_client
+        if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
+            client = _get_upstash_client()
+            await client.post(
+                UPSTASH_REDIS_REST_URL,
+                headers={"Authorization": f"Bearer {UPSTASH_REDIS_REST_TOKEN}"},
+                json=["DEL", key],
+            )
+    except Exception:
+        logger.warning("Failed to delete OTP from Upstash", exc_info=True)
+
+
 async def _save_booking_otp(bot_id: str, session_id: str, email: str, code: str, ttl_seconds: int = 600) -> None:
     key = _otp_cache_key(bot_id, session_id, email)
     now = time.time()
+    _prune_in_memory_otp(now)
     payload = {"code": code, "verified": False, "attempts": 0, "expires_at": now + ttl_seconds}
     _IN_MEMORY_OTP[key] = payload
 
@@ -452,17 +485,25 @@ DECLARATIONS: list[dict] = [
     ),
     _tool(
         "create_payment_checkout",
-        "Generate a secure, hosted payment checkout link (Stripe, Polar.sh, or PayPal) so the visitor can purchase a product, subscription plan, service, or custom quote directly in the chat. "
-        "Call this tool whenever the visitor asks to buy, subscribe, pay, or receive a checkout link and autonomous checkout is permitted. "
+        "Generate a secure, hosted payment checkout link (Stripe, Polar.sh, or PayPal) so the visitor can purchase a catalog product or approved service directly in the chat. "
+        "Always supply `product_id` or `sku` for catalog products so the authoritative catalog price is enforced server-side. "
         "Returns a `checkout_card_token` (`[CHECKOUT_LINK:...]`) which automatically renders an interactive payment card in the chat widget.",
         {
             "title": {
                 "type": "string",
                 "description": "Product, plan, or service name (e.g. 'Pro Plan Subscription', 'Onboarding Package').",
             },
+            "product_id": {
+                "type": "string",
+                "description": "Catalog product ID or WooCommerce product ID for authoritative server-side pricing.",
+            },
+            "sku": {
+                "type": "string",
+                "description": "Catalog SKU for authoritative server-side pricing.",
+            },
             "amount_dollars": {
                 "type": "number",
-                "description": "Price in major currency units / dollars (e.g. 49.00 for $49.00, or 99 for $99.00).",
+                "description": "Price in major currency units / dollars (only used if bot explicitly allows custom checkout amounts; ignored in favor of catalog DB price when product matches).",
             },
             "currency": {
                 "type": "string",
@@ -477,7 +518,7 @@ DECLARATIONS: list[dict] = [
                 "description": "Customer full name if known.",
             },
         },
-        ["title", "amount_dollars"],
+        ["title"],
     ),
 ]
 
@@ -1710,30 +1751,20 @@ async def _update_visitor_timezone(args: dict, user: dict, supabase, context: Op
         logger.exception("Failed to update visitor timezone in chatty_leads")
 
     active_meeting = None
-    if bot_id:
+    if bot_id and lead_id:
         try:
             now_iso = datetime.now(timezone.utc).isoformat()
-            meet_res = None
-            if visitor_email:
-                meet_res = await run_db(lambda: supabase.table("chatty_meetings")
-                    .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
-                    .eq("bot_id", bot_id)
-                    .eq("attendee_email", visitor_email)
-                    .eq("status", "scheduled")
-                    .gte("end_time", now_iso)
-                    .order("start_time", desc=False)
-                    .limit(1)
-                    .execute())
-            if (not meet_res or not meet_res.data) and lead_id:
-                meet_res = await run_db(lambda: supabase.table("chatty_meetings")
-                    .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
-                    .eq("bot_id", bot_id)
-                    .eq("lead_id", lead_id)
-                    .eq("status", "scheduled")
-                    .gte("end_time", now_iso)
-                    .order("start_time", desc=False)
-                    .limit(1)
-                    .execute())
+            # Security: NEVER look up active meetings by unverified attendee_email.
+            # Only query meetings linked to this session's verified lead_id.
+            meet_res = await run_db(lambda: supabase.table("chatty_meetings")
+                .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
+                .eq("bot_id", bot_id)
+                .eq("lead_id", lead_id)
+                .eq("status", "scheduled")
+                .gte("end_time", now_iso)
+                .order("start_time", desc=False)
+                .limit(1)
+                .execute())
 
             if meet_res and meet_res.data:
                 m = meet_res.data[0]
@@ -1856,6 +1887,8 @@ async def _create_payment_checkout(
 
     title = str(args.get("title") or "Order Payment").strip()[:250]
     currency = str(args.get("currency") or "USD").strip().lower()[:5] or "usd"
+    product_id = str(args.get("product_id") or "").strip()
+    sku = str(args.get("sku") or "").strip()
     raw_dollars = args.get("amount_dollars")
     raw_cents = args.get("amount_cents")
     amount_cents = 0
@@ -1866,9 +1899,6 @@ async def _create_payment_checkout(
             amount_cents = int(raw_cents)
     except Exception:
         amount_cents = 0
-
-    if amount_cents < 50:
-        return {"error": "Amount must be at least $0.50 (50 cents) to create a checkout session."}
 
     # 1. Load active payment integrations for this bot
     res = await run_db(
@@ -1897,6 +1927,99 @@ async def _create_payment_checkout(
             ),
         }
 
+    # 1b. Authoritative Catalog Price Resolution (prevents prompt-injection price tampering)
+    catalog_product: Optional[dict[str, Any]] = None
+    try:
+        if product_id:
+            cat_res = await run_db(
+                lambda: supabase.table("chatty_media_items")
+                .select("id, title, sku, price, currency, metadata")
+                .eq("bot_id", bot_id)
+                .eq("id", product_id)
+                .limit(1)
+                .execute()
+            )
+            if cat_res and cat_res.data:
+                catalog_product = cat_res.data[0]
+            else:
+                wc_res = await run_db(
+                    lambda: supabase.table("chatty_media_items")
+                    .select("id, title, sku, price, currency, metadata")
+                    .eq("bot_id", bot_id)
+                    .contains("metadata", {"woocommerce_id": int(product_id) if product_id.isdigit() else product_id})
+                    .limit(1)
+                    .execute()
+                )
+                if wc_res and wc_res.data:
+                    catalog_product = wc_res.data[0]
+        if not catalog_product and sku:
+            sku_res = await run_db(
+                lambda: supabase.table("chatty_media_items")
+                .select("id, title, sku, price, currency, metadata")
+                .eq("bot_id", bot_id)
+                .eq("sku", sku)
+                .limit(1)
+                .execute()
+            )
+            if sku_res and sku_res.data:
+                catalog_product = sku_res.data[0]
+        if not catalog_product and title and not product_id and not sku:
+            def _query_by_title():
+                q = (
+                    supabase.table("chatty_media_items")
+                    .select("id, title, sku, price, currency, metadata")
+                    .eq("bot_id", bot_id)
+                )
+                q = q.ilike("title", title) if hasattr(q, "ilike") else q.eq("title", title)
+                return q.limit(1).execute()
+
+            title_res = await run_db(_query_by_title)
+            if title_res and title_res.data:
+                catalog_product = title_res.data[0]
+    except Exception:
+        logger.warning("Catalog price lookup failed during checkout", exc_info=True)
+
+    bot_cfg = ctx.get("bot") if isinstance(ctx.get("bot"), dict) else {}
+    extra = integration.get("extra_config") or {}
+    allow_custom_amount = bool(
+        bot_cfg.get("allow_custom_checkout_amount")
+        or extra.get("allow_custom_checkout_amount")
+    )
+
+    if catalog_product is not None:
+        raw_cat_price = catalog_product.get("price")
+        try:
+            cat_cents = int(round(float(raw_cat_price) * 100)) if raw_cat_price is not None else 0
+        except (TypeError, ValueError):
+            cat_cents = 0
+        if cat_cents < 50:
+            return {"error": "This catalog product does not have a valid checkout price configured."}
+        # Always enforce authoritative catalog price, currency, and title (ignore LLM-supplied price)
+        amount_cents = cat_cents
+        if catalog_product.get("currency"):
+            currency = str(catalog_product["currency"]).strip().lower()[:5] or currency
+        if catalog_product.get("title"):
+            title = str(catalog_product["title"]).strip()[:250]
+    elif product_id or sku:
+        return {
+            "error": (
+                "The requested product could not be verified in this store's catalog. "
+                "Do NOT invent a price; verify the product with the catalog or ask a human agent to assist."
+            )
+        }
+    elif not allow_custom_amount:
+        return {
+            "custom_amount_blocked": True,
+            "error": (
+                "Autonomous custom-amount checkout is disabled for security. "
+                "Only verified catalog products (with `product_id` or `sku`) can be checked out autonomously. "
+                "Collect the customer's email so a human team member can send a custom checkout link."
+            ),
+        }
+
+    if amount_cents < 50:
+        return {"error": "Amount must be at least $0.50 (50 cents) to create a checkout session."}
+
     max_cents = None
     for r in rows:
         if r.get("ai_max_amount_cents"):
@@ -1916,7 +2039,6 @@ async def _create_payment_checkout(
 
     prov = str(integration.get("provider") or "stripe").lower().strip()
     secret = decrypt_secret(integration.get("secret_key_encrypted") or "")
-    extra = integration.get("extra_config") or {}
 
     # 2. Hydrate customer details from args, chatty_leads, and chatty_sessions
     customer_email = str(args.get("customer_email") or "").strip() or None
@@ -2253,12 +2375,23 @@ async def execute(
                     if not is_verified:
                         supplied_code = str(args.get("verification_code") or "").strip()
                         if supplied_code and otp_state:
+                            # Check lockout BEFORE comparing code to stop brute-force after 5 failures
+                            if int(otp_state.get("attempts") or 0) >= _OTP_MAX_ATTEMPTS:
+                                await _delete_booking_otp(bot_id_val, sess_id_val, visitor_email)
+                                return {
+                                    "error": (
+                                        "Too many incorrect verification attempts. The verification code has expired. "
+                                        "Please ask the visitor if they would like a new verification code sent to their email."
+                                    )
+                                }
                             expected_code = str(otp_state.get("code") or "").strip()
-                            if supplied_code == expected_code:
-                                await _mark_booking_otp_verified(bot_id_val, sess_id_val, visitor_email)
+                            if expected_code and hmac.compare_digest(supplied_code, expected_code):
+                                # Single-use: purge OTP immediately upon successful verification
+                                await _delete_booking_otp(bot_id_val, sess_id_val, visitor_email)
                             else:
                                 attempts = await _increment_booking_otp_attempts(bot_id_val, sess_id_val, visitor_email)
-                                if attempts >= 5:
+                                if attempts >= _OTP_MAX_ATTEMPTS:
+                                    await _delete_booking_otp(bot_id_val, sess_id_val, visitor_email)
                                     return {
                                         "error": (
                                             "Too many incorrect verification attempts. The verification code has expired. "

@@ -9,6 +9,7 @@ import { AuthShell, GoogleIcon, GithubIcon } from "@/components/auth/auth-shell"
 import { createClient } from "@/lib/supabase/client";
 import { captureAffiliateReferral, getAffiliateReferral } from "@/lib/affiliate-referral";
 import { SELF_HOST_MODE } from "@/lib/deployment";
+import { safeRelativePath } from "@/lib/safe-url";
 
 type BusyKey = "password" | "google" | "github" | null;
 
@@ -24,7 +25,7 @@ function SignupPageInner() {
   const supabase = createClient();
   const searchParams = useSearchParams();
   const next = searchParams.get("next");
-  const dest = next && next.startsWith("/") ? next : "/dashboard";
+  const dest = safeRelativePath(next, "/dashboard");
   const rawPlanParam = (searchParams.get("plan") || "").toLowerCase();
   const initialPlan: "chatty_hobby" | "chatty_standard" | "chatty_business" =
     rawPlanParam === "hobby" || rawPlanParam === "chatty_hobby"

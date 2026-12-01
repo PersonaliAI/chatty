@@ -1,16 +1,16 @@
 {
   "name": "chatty-marketplace",
-  "description": "Chatty AI Customer Support platform plugin for Claude Code. Audit chatbot performance, manage knowledge bases, visual flows, proactive campaigns, and leads directly from Claude.",
+  "description": "Chatty AI Customer Support platform plugin for Claude Code. Audit chatbot performance, manage knowledge bases, visual flows, proactive campaigns, voice agents, and leads via Chatty's 81-tool Streamable HTTP MCP server.",
   "owner": {
     "name": "PersonaliAI",
     "url": "https://github.com/PersonaliAI/chatty"
   },
   "plugins": [
     {
-      "name": "chatty",
+      "name": "chatty-integration",
       "source": "./plugins/chatty-integration",
-      "description": "55-tool MCP server and 5-pillar operational auditor for Chatty chatbots.",
-      "version": "2.0.0",
+      "description": "Streamable HTTP FastMCP server (81 tools, 9 resources, 5 prompts) and 5-pillar operational auditor for Chatty chatbots.",
+      "version": "2.4.0",
       "author": {
         "name": "PersonaliAI",
         "url": "https://chatty.personaliai.com"

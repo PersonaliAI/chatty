@@ -1,0 +1,187 @@
+name: Release & Supply Chain Attestation
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatty-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  verify-release:
+    name: Verify Version Consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Verify Git tag matches frontend/package.json and Helm Chart.yaml
+        id: check-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "Release tag: ${TAG} (semver: ${VERSION})"
+
+          FRONTEND_VERSION=$(node -p "require('./frontend/package.json').version")
+          if [ "${FRONTEND_VERSION}" != "${VERSION}" ]; then
+            echo "Version mismatch: Git tag is ${VERSION} but frontend/package.json is ${FRONTEND_VERSION}" >&2
+            exit 1
+          fi
+
+          HELM_APP_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('deploy/helm/chatty/Chart.yaml'))['appVersion'])")
+          if [ "${HELM_APP_VERSION}" != "${VERSION}" ]; then
+            echo "Version mismatch: Git tag is ${VERSION} but deploy/helm/chatty/Chart.yaml appVersion is ${HELM_APP_VERSION}" >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+  build-and-publish-images:
+    name: Build, SBOM & Attest (${{ matrix.image }})
+    needs: verify-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: chatty-api
+            context: ./backend
+            dockerfile: ./backend/Dockerfile
+            build_args: ""
+          - image: chatty-frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+            build_args: |
+              NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co
+              NEXT_PUBLIC_SUPABASE_ANON_KEY=placeholder-anon-key-override-at-runtime
+              NEXT_PUBLIC_BACKEND_URL=https://api.chatty.personaliai.com
+              NEXT_PUBLIC_DEPLOYMENT_PROFILE=managed_supabase
+          - image: chatty-voice-worker
+            context: ./backend
+            dockerfile: ./backend/Dockerfile.voice-worker
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Normalize registry repository owner
+        id: owner
+        shell: bash
+        run: echo "lc=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up QEMU for multi-arch builds
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.owner.outputs.lc }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push multi-arch container image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          provenance: false
+
+      - name: Generate CycloneDX SBOM for ${{ matrix.image }}
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.REGISTRY }}/${{ steps.owner.outputs.lc }}/${{ matrix.image }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-${{ matrix.image }}-${{ needs.verify-release.outputs.version }}.cdx.json
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: sbom-${{ matrix.image }}
+          path: sbom-${{ matrix.image }}-${{ needs.verify-release.outputs.version }}.cdx.json
+          retention-days: 90
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ steps.owner.outputs.lc }}/${{ matrix.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [verify-release, build-and-publish-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download all CycloneDX SBOM artifacts
+        uses: actions/download-artifact@v6
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Package Helm chart archive
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/chatty-helm-${{ needs.verify-release.outputs.version }}.tgz" -C deploy/helm chatty
+
+      - name: Generate SHA-256 checksums for release artifacts
+        working-directory: release-artifacts
+        shell: bash
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release with SBOMs and Helm archive
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Chatty ${{ github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-artifacts/*.cdx.json
+            release-artifacts/*.tgz
+            release-artifacts/SHA256SUMS.txt

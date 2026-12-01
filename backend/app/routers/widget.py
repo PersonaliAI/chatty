@@ -48,12 +48,13 @@ class _BookingTextParser(HTMLParser):
 
 import pytz
 import httpx
+import jwt
 
-from fastapi import APIRouter, BackgroundTasks, Body, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
 from app.core.clients import supabase
-from app.core.config import GEMINI_FALLBACK_MODELS, MODEL_NAME
+from app.core.config import FUNCTION_SECRET, GEMINI_FALLBACK_MODELS, MODEL_NAME
 from app.core.db import run_db
 from app.core import ssrf
 from app.core.uploads import read_upload_capped
@@ -2847,7 +2848,7 @@ async def widget_booking_confirm(
                     secret=secret,
                 )
             else:
-                sig_valid = True
+                logger.warning("Rejected unsigned WhatsApp booking confirmation notification (missing t/sig)")
 
             if sig_valid:
                 try:
@@ -2899,9 +2900,12 @@ async def widget_booking_confirm(
     except Exception:
         logger.exception("Failed to trigger flow for meeting.booked")
 
+    booking_token_val = _sign_booking_token(body.bot_id, str(meeting_id_val), visitor_email) if meeting_id_val else None
+
     return {
         "success": True,
         "meeting_id": meeting_id_val,
+        "booking_token": booking_token_val,
         "meeting_link": meeting_link,
         "formatted_time": formatted_time,
         "summary": summary,
@@ -2914,18 +2918,223 @@ async def widget_booking_confirm(
     }
 
 
+def _sign_booking_token(bot_id: str, meeting_id: str, attendee_email: str, ttl_seconds: int = 86400 * 14) -> Optional[str]:
+    """Mint a short-lived HS256 token proving ownership of a specific booking."""
+    secret = (FUNCTION_SECRET or "").strip()
+    if not (secret and bot_id and meeting_id and attendee_email):
+        return None
+    now = int(time.time())
+    payload = {
+        "iss": "chatty-booking",
+        "aud": f"chatty-booking:{bot_id}",
+        "sub": str(meeting_id),
+        "email": attendee_email.strip().lower(),
+        "iat": now,
+        "exp": now + ttl_seconds,
+    }
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+def _verify_booking_token(token: str, bot_id: str) -> Optional[dict[str, Any]]:
+    """Verify a signed booking ownership token. Returns claims dict or None."""
+    secret = (FUNCTION_SECRET or "").strip()
+    if not (secret and token and bot_id):
+        return None
+    try:
+        claims = jwt.decode(
+            token.strip(),
+            secret,
+            algorithms=["HS256"],
+            audience=f"chatty-booking:{bot_id}",
+            issuer="chatty-booking",
+            options={"require": ["sub", "email", "iat", "exp", "aud", "iss"]},
+        )
+        if not claims.get("sub") or not claims.get("email"):
+            return None
+        return claims
+    except Exception:
+        return None
+
+
+async def _verify_booking_mutation_ownership(
+    *,
+    bot: dict[str, Any],
+    bot_id: str,
+    meeting: dict[str, Any],
+    visitor_email: str,
+    session_id: Optional[str],
+    t: Optional[str] = None,
+    sig: Optional[str] = None,
+    booking_token: Optional[str] = None,
+    request: Optional[Request] = None,
+    action_label: str = "modify",
+) -> None:
+    """Fail-closed booking ownership verification for reschedule/cancel.
+
+    Never trusts self-asserted `chatty_leads.email` (which an attacker could set via
+    `POST /api/widget/contact` in an unrelated session). Authorizes ONLY via:
+      (a) `meeting.session_id == verified_ci_session` or exact `meeting.lead_id` created by
+          that verified `ci-` session (never by email matching),
+      (b) signed HS256 `booking_token` matching `(bot_id, meeting_id, attendee_email)`,
+      (c) verified HMAC `chatty_contacts` identity (`external_user_id` set + matching email),
+      (d) authenticated dashboard operator JWT with `inbox` permission, or
+      (e) validly signed WhatsApp booking link (`wa:` + fresh `t` + valid `sig`).
+    """
+    eff_booking_token = (
+        booking_token
+        or (request.headers.get("x-booking-token") if request else None)
+        or (request.query_params.get("booking_token") if request else None)
+    )
+    if eff_booking_token:
+        claims = _verify_booking_token(eff_booking_token, bot_id)
+        if not claims:
+            raise HTTPException(status_code=403, detail=f"Invalid or expired booking token to {action_label} this booking.")
+        if (
+            str(claims.get("sub")) == str(meeting.get("id"))
+            and str(claims.get("email") or "").strip().lower() == visitor_email
+        ):
+            return
+        raise HTTPException(status_code=403, detail="Booking token does not match this booking.")
+
+    # Authenticated dashboard operator JWT
+    if request is not None:
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            try:
+                from app.core.deps import verify_supabase_jwt, get_user_by_auth_id
+                from app.core.permissions import verify_bot_permission
+                jwt_claims = verify_supabase_jwt(auth_header)
+                if jwt_claims.get("sub"):
+                    op_user = get_user_by_auth_id(jwt_claims["sub"], jwt_claims.get("email"))
+                    await verify_bot_permission(bot_id, op_user, "inbox")
+                    return
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
+    # Signed WhatsApp booking link (unsigned wa: sessions always fail closed)
+    if session_id and session_id.startswith("wa:"):
+        if t and sig:
+            wa_phone = session_id[3:].strip()
+            secret = get_bot_whatsapp_secret(bot)
+            if verify_whatsapp_booking_signature(
+                bot_id=bot_id,
+                phone=wa_phone,
+                timestamp=t,
+                signature=sig,
+                secret=secret,
+            ):
+                return
+        raise HTTPException(status_code=403, detail="Invalid or expired signed booking link.")
+
+    if not session_id or not str(session_id).strip():
+        raise HTTPException(
+            status_code=403,
+            detail=f"For security, a verified session or signed booking link is required to {action_label} this booking.",
+        )
+
+    verified_contact_email: Optional[str] = None
+    if request is not None:
+        # Over HTTP without booking_token/operator JWT/signed wa:, require a credentialed ci- session
+        if not session_id.startswith("ci-"):
+            raise HTTPException(
+                status_code=403,
+                detail=f"For security, a verified session or signed booking link is required to {action_label} this booking.",
+            )
+        from app.services.contact_identity import credential
+        clean_bot_id = bot_id.replace("-", "").lower()
+        visitor_token = (
+            request.headers.get("x-chatty-visitor", "")
+            or request.cookies.get("chatty_visitor", "")
+            or (request.cookies.get(f"chatty_visitor_{clean_bot_id}", "") if clean_bot_id else "")
+        )
+        cred_row = await credential(bot_id, visitor_token)
+        norm_session = session_id[:-7] if session_id.endswith("-search") else session_id
+        if cred_row["session_id"] != norm_session:
+            bindings = (
+                await run_db(
+                    lambda: supabase.table("chatty_visitor_credentials")
+                    .select("contact_id")
+                    .eq("bot_id", cred_row["bot_id"])
+                    .eq("session_id", norm_session)
+                    .limit(1)
+                    .execute()
+                )
+            ).data or []
+            if not bindings or bindings[0]["contact_id"] != cred_row["contact_id"]:
+                raise HTTPException(status_code=403, detail="Conversation credential mismatch")
+        if cred_row.get("contact_id"):
+            try:
+                c_res = await run_db(
+                    lambda: supabase.table("chatty_contacts")
+                    .select("external_user_id, profile")
+                    .eq("bot_id", bot_id)
+                    .eq("id", cred_row["contact_id"])
+                    .limit(1)
+                    .execute()
+                )
+                if c_res and c_res.data:
+                    contact_row = c_res.data[0]
+                    # Only trust profile email when backed by HMAC-verified external_user_id
+                    if contact_row.get("external_user_id"):
+                        prof = contact_row.get("profile") or {}
+                        if isinstance(prof, dict) and prof.get("email"):
+                            verified_contact_email = str(prof["email"]).strip().lower()
+            except Exception:
+                pass
+        if verified_contact_email and verified_contact_email == visitor_email:
+            return
+
+    if meeting.get("session_id") and meeting.get("session_id") == session_id:
+        return
+
+    try:
+        leads_res = await run_db(
+            lambda: supabase.table("chatty_leads")
+            .select("id")
+            .eq("bot_id", bot_id)
+            .eq("session_id", session_id)
+            .execute()
+        )
+        session_leads = leads_res.data or []
+        session_lead_ids = {row["id"] for row in session_leads if row.get("id")}
+
+        # Strictly require exact lead_id created in this session (NEVER match self-asserted email!)
+        is_authorized = bool(
+            meeting.get("lead_id") and meeting.get("lead_id") in session_lead_ids
+        )
+        if not is_authorized:
+            from plugins.agent_tools import _get_booking_otp_state
+            otp_state = await _get_booking_otp_state(bot_id, session_id, visitor_email)
+            if not (otp_state and otp_state.get("verified")):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"For security, bookings from previous sessions can only be {action_label}d using the link in your confirmation email.",
+                )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed session ownership check on %s; failing closed", action_label)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Unable to verify booking ownership to {action_label} this booking.",
+        )
+
+
 async def _lookup_widget_meeting(
     bot_id: str,
     raw_meeting_id: Optional[str],
-    attendee_email: Optional[str],
+    attendee_email: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Defensively look up a meeting row in chatty_meetings.
     Supports:
     1. Primary key UUID (chatty_meetings.id)
     2. Provider event id (chatty_meetings.provider_event_id, e.g. Google Calendar event ID or Outlook event ID)
-    3. Fallback by attendee email and bot_id for active scheduled meetings.
+    Never falls back to unverified attendee_email lookup.
     Prevents PostgreSQL 22P02 'invalid input syntax for type uuid' errors when the client has a provider event ID.
     """
+    _ = attendee_email  # Retained in signature for caller compatibility; never used for lookup
     clean_meeting_id = str(raw_meeting_id or "").strip()
     is_uuid = False
     if clean_meeting_id:
@@ -2955,22 +3164,6 @@ async def _lookup_widget_meeting(
             .select("*")
             .eq("provider_event_id", clean_meeting_id)
             .eq("bot_id", bot_id)
-            .execute()
-        )
-        if res.data:
-            return res.data[0]
-
-    # 3. Fallback: most recent active scheduled meeting for this attendee and bot
-    clean_email = (attendee_email or "").strip().lower()
-    if clean_email:
-        res = await run_db(
-            lambda: supabase.table("chatty_meetings")
-            .select("*")
-            .eq("bot_id", bot_id)
-            .eq("attendee_email", clean_email)
-            .neq("status", "cancelled")
-            .order("start_time", desc=False)
-            .limit(1)
             .execute()
         )
         if res.data:
@@ -3021,36 +3214,18 @@ async def widget_booking_reschedule(
     if meeting.get("attendee_email", "").strip().lower() != visitor_email:
         raise HTTPException(status_code=403, detail="The email address provided does not match this booking.")
 
-    # 3. Session / Ownership verification to prevent IDOR
-    if body.session_id:
-        try:
-            leads_res = await run_db(
-                lambda: supabase.table("chatty_leads")
-                .select("id, email")
-                .eq("bot_id", body.bot_id)
-                .eq("session_id", body.session_id)
-                .execute()
-            )
-            session_leads = leads_res.data or []
-            session_lead_ids = {row["id"] for row in session_leads if row.get("id")}
-            session_emails = {row["email"].strip().lower() for row in session_leads if row.get("email")}
-
-            is_authorized = bool(
-                (meeting.get("lead_id") and meeting.get("lead_id") in session_lead_ids)
-                or (visitor_email in session_emails)
-            )
-            if not is_authorized and not (body.session_id == meeting.get("session_id")):
-                from plugins.agent_tools import _get_booking_otp_state
-                otp_state = await _get_booking_otp_state(body.bot_id, body.session_id, visitor_email)
-                if not (otp_state and otp_state.get("verified")):
-                    raise HTTPException(
-                        status_code=403,
-                        detail="For security, bookings from previous sessions can only be rescheduled using the link in your confirmation email.",
-                    )
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed session ownership check on reschedule")
+    # 3. Fail-closed Session / Booking-Token Ownership Verification (always enforced)
+    await _verify_booking_mutation_ownership(
+        bot=bot,
+        bot_id=body.bot_id,
+        meeting=meeting,
+        visitor_email=visitor_email,
+        session_id=body.session_id,
+        t=body.t,
+        sig=body.sig,
+        request=request,
+        action_label="reschedule",
+    )
 
     # 4. Slot Timing & Integrity Validation
     try:
@@ -3200,7 +3375,7 @@ async def widget_booking_reschedule(
                     secret=secret,
                 )
             else:
-                sig_valid = True
+                logger.warning("Rejected unsigned WhatsApp booking reschedule notification (missing t/sig)")
 
             if sig_valid:
                 try:
@@ -3278,36 +3453,18 @@ async def widget_booking_cancel(
     if meeting.get("attendee_email", "").strip().lower() != visitor_email:
         raise HTTPException(status_code=403, detail="The email address provided does not match this booking.")
 
-    # Session ownership verification
-    if body.session_id:
-        try:
-            leads_res = await run_db(
-                lambda: supabase.table("chatty_leads")
-                .select("id, email")
-                .eq("bot_id", body.bot_id)
-                .eq("session_id", body.session_id)
-                .execute()
-            )
-            session_leads = leads_res.data or []
-            session_lead_ids = {row["id"] for row in session_leads if row.get("id")}
-            session_emails = {row["email"].strip().lower() for row in session_leads if row.get("email")}
-
-            is_authorized = bool(
-                (meeting.get("lead_id") and meeting.get("lead_id") in session_lead_ids)
-                or (visitor_email in session_emails)
-            )
-            if not is_authorized and not (body.session_id == meeting.get("session_id")):
-                from plugins.agent_tools import _get_booking_otp_state
-                otp_state = await _get_booking_otp_state(body.bot_id, body.session_id, visitor_email)
-                if not (otp_state and otp_state.get("verified")):
-                    raise HTTPException(
-                        status_code=403,
-                        detail="For security, bookings from previous sessions can only be cancelled using the link in your confirmation email.",
-                    )
-        except HTTPException:
-            raise
-        except Exception:
-            logger.exception("Failed session ownership check on cancellation")
+    # Fail-closed Session / Booking-Token Ownership Verification (always enforced)
+    await _verify_booking_mutation_ownership(
+        bot=bot,
+        bot_id=body.bot_id,
+        meeting=meeting,
+        visitor_email=visitor_email,
+        session_id=body.session_id,
+        t=body.t,
+        sig=body.sig,
+        request=request,
+        action_label="cancel",
+    )
 
     owner_res = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot.get("user_id")).execute())
     if not owner_res.data:
@@ -3351,7 +3508,7 @@ async def widget_booking_cancel(
                     secret=secret,
                 )
             else:
-                sig_valid = True
+                logger.warning("Rejected unsigned WhatsApp booking cancellation notification (missing t/sig)")
 
             if sig_valid:
                 try:
@@ -3428,21 +3585,40 @@ async def widget_booking_active(
     bot_id: str,
     session_id: Optional[str] = None,
     email: Optional[str] = None,
+    booking_token: Optional[str] = None,
+    t: Optional[str] = None,
+    sig: Optional[str] = None,
+    request: Request = None,
 ):
-    """Retrieve any currently scheduled upcoming meeting for this session/visitor."""
+    """Retrieve any currently scheduled upcoming meeting for a verified session or signed booking token.
+
+    Security invariant: NEVER disclose private meeting links (Google Meet / Zoom / Teams)
+    or booking details based solely on an unverified email address or uncredentialed session.
+    """
     now_iso = datetime.now(timezone.utc).isoformat()
     clean_email = (email or "").strip().lower()
+    eff_booking_token = (
+        booking_token
+        or (request.headers.get("x-booking-token") if request else None)
+    )
 
-    # 1. Search by attendee email if provided
-    if clean_email:
+    # 1. Signed booking token path (stateless cryptographic proof of booking ownership)
+    if eff_booking_token:
+        claims = _verify_booking_token(eff_booking_token, bot_id)
+        if not claims:
+            raise HTTPException(status_code=401, detail="Invalid or expired booking token.")
+        token_meeting_id = str(claims.get("sub") or "").strip()
+        token_email = str(claims.get("email") or "").strip().lower()
+        if clean_email and clean_email != token_email:
+            raise HTTPException(status_code=403, detail="Email does not match booking token.")
         res = await run_db(
             lambda: supabase.table("chatty_meetings")
             .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
             .eq("bot_id", bot_id)
-            .eq("attendee_email", clean_email)
+            .eq("id", token_meeting_id)
+            .eq("attendee_email", token_email)
             .eq("status", "scheduled")
             .gte("end_time", now_iso)
-            .order("start_time", desc=False)
             .limit(1)
             .execute()
         )
@@ -3452,65 +3628,196 @@ async def widget_booking_active(
                 "has_active": True,
                 "meeting": await _format_meeting_obj(res.data[0], bot_id),
             }
+        return {"success": False, "has_active": False, "meeting": None}
 
-    # 2. Search by session leads
-    if session_id:
-        try:
-            leads_res = await run_db(
-                lambda: supabase.table("chatty_leads")
-                .select("id, email")
+    # 2. Verify caller authorization when invoked over HTTP
+    verified_contact_email: Optional[str] = None
+    if request is not None:
+        is_dashboard_operator = False
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            try:
+                from app.core.deps import verify_supabase_jwt, get_user_by_auth_id
+                from app.core.permissions import verify_bot_permission
+                jwt_claims = verify_supabase_jwt(auth_header)
+                if jwt_claims.get("sub"):
+                    op_user = get_user_by_auth_id(jwt_claims["sub"], jwt_claims.get("email"))
+                    await verify_bot_permission(bot_id, op_user, "inbox")
+                    is_dashboard_operator = True
+            except HTTPException:
+                raise
+            except Exception:
+                is_dashboard_operator = False
+
+        if not is_dashboard_operator:
+            if session_id and session_id.startswith("ci-"):
+                from app.services.contact_identity import credential
+                clean_bot_id = bot_id.replace("-", "").lower()
+                visitor_token = (
+                    request.headers.get("x-chatty-visitor", "")
+                    or request.cookies.get("chatty_visitor", "")
+                    or (request.cookies.get(f"chatty_visitor_{clean_bot_id}", "") if clean_bot_id else "")
+                )
+                cred_row = await credential(bot_id, visitor_token)
+                norm_session = session_id[:-7] if session_id.endswith("-search") else session_id
+                if cred_row["session_id"] != norm_session:
+                    bindings = (
+                        await run_db(
+                            lambda: supabase.table("chatty_visitor_credentials")
+                            .select("contact_id")
+                            .eq("bot_id", cred_row["bot_id"])
+                            .eq("session_id", norm_session)
+                            .limit(1)
+                            .execute()
+                        )
+                    ).data or []
+                    if not bindings or bindings[0]["contact_id"] != cred_row["contact_id"]:
+                        raise HTTPException(status_code=403, detail="Conversation credential mismatch")
+                if cred_row.get("contact_id"):
+                    try:
+                        c_res = await run_db(
+                            lambda: supabase.table("chatty_contacts")
+                            .select("external_user_id, profile")
+                            .eq("bot_id", bot_id)
+                            .eq("id", cred_row["contact_id"])
+                            .limit(1)
+                            .execute()
+                        )
+                        if c_res and c_res.data:
+                            contact_row = c_res.data[0]
+                            # Only trust email when backed by HMAC-verified contact identity
+                            if contact_row.get("external_user_id"):
+                                prof = contact_row.get("profile") or {}
+                                if isinstance(prof, dict) and prof.get("email"):
+                                    verified_contact_email = str(prof["email"]).strip().lower()
+                    except Exception:
+                        pass
+            elif session_id and session_id.startswith("wa:") and t and sig:
+                bot_res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id).limit(1).execute())
+                bot_row = bot_res.data[0] if (bot_res and bot_res.data) else None
+                wa_secret = get_bot_whatsapp_secret(bot_row) if bot_row else ""
+                if not bot_row or not verify_whatsapp_booking_signature(
+                    bot_id=bot_id,
+                    phone=session_id[3:].strip(),
+                    timestamp=t,
+                    signature=sig,
+                    secret=wa_secret,
+                ):
+                    raise HTTPException(status_code=401, detail="Invalid or expired signed booking link.")
+            else:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Authentication required: provide a valid credentialed visitor session or signed booking token.",
+                )
+
+    # 3. Never allow bare unverified email lookup (even on direct calls without session_id)
+    if not session_id or not str(session_id).strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required: provide a valid credentialed visitor session or signed booking token.",
+        )
+
+    # 4. Session-scoped lookup (exact session lead_id / HMAC-verified contact email / session booking marker)
+    # NEVER query meetings by self-asserted chatty_leads.email!
+    try:
+        leads_res = await run_db(
+            lambda: supabase.table("chatty_leads")
+            .select("id")
+            .eq("bot_id", bot_id)
+            .eq("session_id", session_id)
+            .execute()
+        )
+        lead_ids = [r["id"] for r in (leads_res.data or []) if r.get("id")]
+
+        if clean_email and verified_contact_email and clean_email != verified_contact_email:
+            raise HTTPException(
+                status_code=403,
+                detail="The email address provided does not match this verified session.",
+            )
+
+        m = None
+        if lead_ids:
+            res = await run_db(
+                lambda: supabase.table("chatty_meetings")
+                .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
                 .eq("bot_id", bot_id)
-                .eq("session_id", session_id)
+                .eq("status", "scheduled")
+                .gte("end_time", now_iso)
+                .in_("lead_id", lead_ids)
+                .order("start_time", desc=False)
+                .limit(1)
                 .execute()
             )
-            lead_ids = [r["id"] for r in (leads_res.data or []) if r.get("id")]
-            lead_emails = [r["email"].strip().lower() for r in (leads_res.data or []) if r.get("email")]
+            if res.data:
+                candidate = res.data[0]
+                cand_email = str(candidate.get("attendee_email") or "").strip().lower()
+                if not clean_email or cand_email == clean_email:
+                    m = candidate
 
-            m = None
-            if lead_ids:
-                res = await run_db(lambda: supabase.table("chatty_meetings").select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone").eq("bot_id", bot_id).eq("status", "scheduled").gte("end_time", now_iso).in_("lead_id", lead_ids).order("start_time", desc=False).limit(1).execute())
-                if res.data:
-                    m = res.data[0]
+        # HMAC-verified contact email lookup (never self-asserted chatty_leads.email)
+        if not m and verified_contact_email:
+            res = await run_db(
+                lambda: supabase.table("chatty_meetings")
+                .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
+                .eq("bot_id", bot_id)
+                .eq("status", "scheduled")
+                .gte("end_time", now_iso)
+                .eq("attendee_email", verified_contact_email)
+                .order("start_time", desc=False)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                m = res.data[0]
 
-            if not m and lead_emails:
-                res = await run_db(lambda: supabase.table("chatty_meetings").select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone").eq("bot_id", bot_id).eq("status", "scheduled").gte("end_time", now_iso).in_("attendee_email", lead_emails).order("start_time", desc=False).limit(1).execute())
-                if res.data:
-                    m = res.data[0]
+        # Fallback: inspect chatty_conversations for BOOKING_CONFIRMED marker within this verified session
+        if not m:
+            conv_res = await run_db(
+                lambda: supabase.table("chatty_conversations")
+                .select("content")
+                .eq("bot_id", bot_id)
+                .eq("session_id", session_id)
+                .eq("role", "assistant")
+                .ilike("content", "%BOOKING_CONFIRMED:%")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if conv_res.data and conv_res.data[0].get("content"):
+                raw_content = conv_res.data[0]["content"]
+                match = re.search(r"\[BOOKING_CONFIRMED:(\{.*?\})\]", raw_content)
+                if match:
+                    try:
+                        meta = json.loads(match.group(1))
+                        mid = meta.get("id")
+                        if mid:
+                            meet_res = await run_db(
+                                lambda: supabase.table("chatty_meetings")
+                                .select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone")
+                                .eq("bot_id", bot_id)
+                                .eq("id", mid)
+                                .eq("status", "scheduled")
+                                .gte("end_time", now_iso)
+                                .limit(1)
+                                .execute()
+                            )
+                            if meet_res.data:
+                                candidate = meet_res.data[0]
+                                cand_email = str(candidate.get("attendee_email") or "").strip().lower()
+                                if not clean_email or cand_email == clean_email:
+                                    m = candidate
+                    except Exception:
+                        pass
 
-            # 3. Fallback: inspect chatty_conversations for BOOKING_CONFIRMED marker
-            if not m:
-                conv_res = await run_db(
-                    lambda: supabase.table("chatty_conversations")
-                    .select("content")
-                    .eq("bot_id", bot_id)
-                    .eq("session_id", session_id)
-                    .eq("role", "assistant")
-                    .ilike("content", "%BOOKING_CONFIRMED:%")
-                    .order("created_at", desc=True)
-                    .limit(1)
-                    .execute()
-                )
-                if conv_res.data and conv_res.data[0].get("content"):
-                    raw_content = conv_res.data[0]["content"]
-                    match = re.search(r"\[BOOKING_CONFIRMED:(\{.*?\})\]", raw_content)
-                    if match:
-                        try:
-                            meta = json.loads(match.group(1))
-                            mid = meta.get("id")
-                            if mid:
-                                meet_res = await run_db(lambda: supabase.table("chatty_meetings").select("id, bot_id, attendee_name, attendee_email, start_time, end_time, title, status, meeting_link, assigned_to_email, timezone").eq("id", mid).eq("status", "scheduled").gte("end_time", now_iso).limit(1).execute())
-                                if meet_res.data:
-                                    m = meet_res.data[0]
-                        except Exception:
-                            pass
-
-            if m:
-                return {
-                    "success": True,
-                    "has_active": True,
-                    "meeting": await _format_meeting_obj(m, bot_id),
-                }
-        except Exception:
-            logger.exception("Failed looking up active meeting by session")
+        if m:
+            return {
+                "success": True,
+                "has_active": True,
+                "meeting": await _format_meeting_obj(m, bot_id),
+            }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed looking up active meeting by session")
 
     return {"success": False, "has_active": False, "meeting": None}

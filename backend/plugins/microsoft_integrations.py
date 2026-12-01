@@ -59,6 +59,14 @@ MICROSOFT_CALENDAR_ONLY_SCOPES = [
     "Calendars.ReadWrite",
 ]
 
+# Least-privilege Microsoft Graph scopes for Chatty (Calendar scheduling + profile + refresh token).
+# Used by default across all Chatty origins (including self-hosted) unless full Kin scopes are explicitly requested.
+CHATTY_MS_SCOPES = [
+    "offline_access",
+    "User.Read",
+    "Calendars.ReadWrite",
+]
+
 
 class MicrosoftNotConnected(Exception):
     pass
@@ -84,35 +92,33 @@ def auth_url(state: str, scopes: Optional[list[str]] = None) -> str:
     return f"{AUTH_URL}?{urlencode(params)}"
 
 
-async def exchange_code(code: str) -> dict[str, Any]:
+async def exchange_code(code: str, scopes: Optional[list[str]] = None) -> dict[str, Any]:
+    form_data: dict[str, str] = {
+        "client_id": os.environ["MICROSOFT_CLIENT_ID"],
+        "client_secret": os.environ["MICROSOFT_CLIENT_SECRET"],
+        "code": code,
+        "redirect_uri": os.environ["MICROSOFT_REDIRECT_URI"],
+        "grant_type": "authorization_code",
+    }
+    if scopes:
+        form_data["scope"] = " ".join(scopes)
     async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.post(
-            TOKEN_URL,
-            data={
-                "client_id": os.environ["MICROSOFT_CLIENT_ID"],
-                "client_secret": os.environ["MICROSOFT_CLIENT_SECRET"],
-                "code": code,
-                "redirect_uri": os.environ["MICROSOFT_REDIRECT_URI"],
-                "grant_type": "authorization_code",
-                "scope": " ".join(SCOPES),
-            },
-        )
+        r = await c.post(TOKEN_URL, data=form_data)
         r.raise_for_status()
         return r.json()
 
 
-async def refresh_access_token(refresh_token: str) -> dict[str, Any]:
+async def refresh_access_token(refresh_token: str, scopes: Optional[list[str]] = None) -> dict[str, Any]:
+    form_data: dict[str, str] = {
+        "client_id": os.environ["MICROSOFT_CLIENT_ID"],
+        "client_secret": os.environ["MICROSOFT_CLIENT_SECRET"],
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+    }
+    if scopes:
+        form_data["scope"] = " ".join(scopes)
     async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.post(
-            TOKEN_URL,
-            data={
-                "client_id": os.environ["MICROSOFT_CLIENT_ID"],
-                "client_secret": os.environ["MICROSOFT_CLIENT_SECRET"],
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-                "scope": " ".join(SCOPES),
-            },
-        )
+        r = await c.post(TOKEN_URL, data=form_data)
         r.raise_for_status()
         return r.json()
 
@@ -128,7 +134,7 @@ async def me(access_token: str) -> dict[str, Any]:
 
 
 async def _valid_access_token(
-    supabase, user: dict[str, Any], table: str = "users"
+    supabase, user: dict[str, Any], table: str = "users", scopes: Optional[list[str]] = None
 ) -> Optional[str]:
     token_enc = user.get("microsoft_access_token")
     refresh_enc = user.get("microsoft_refresh_token")
@@ -148,7 +154,14 @@ async def _valid_access_token(
         if exp_dt > now + timedelta(seconds=60):
             return token
 
-    data = await refresh_access_token(refresh)
+    raw_scopes = scopes if scopes is not None else user.get("microsoft_scopes")
+    eff_scopes: Optional[list[str]] = None
+    if isinstance(raw_scopes, list) and raw_scopes:
+        eff_scopes = [str(s).strip() for s in raw_scopes if str(s).strip()]
+    elif isinstance(raw_scopes, str) and raw_scopes.strip():
+        eff_scopes = raw_scopes.strip().split()
+
+    data = await (refresh_access_token(refresh, scopes=eff_scopes) if eff_scopes else refresh_access_token(refresh))
     new_token = data["access_token"]
     new_refresh = data.get("refresh_token") or refresh
     expires_in = int(data.get("expires_in", 3600))

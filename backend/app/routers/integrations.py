@@ -25,7 +25,13 @@ class DisconnectIntegrationRequest(BaseModel):
 
 
 from app.core.clients import supabase
-from app.core.config import ALLOWED_ORIGINS, CHATTY_BACKEND_URL, CHATTY_FRONTEND_URL, FUNCTION_SECRET
+from app.core.config import (
+    ALLOWED_ORIGINS,
+    CHATTY_BACKEND_URL,
+    CHATTY_FRONTEND_URL,
+    FUNCTION_SECRET,
+    require_function_secret,
+)
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.db import run_db
 from app.core.deps import require_user
@@ -47,13 +53,26 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 
 
+def _safe_redirect_path(path: Optional[str], default: str = "/dashboard?tab=integrations") -> str:
+    """Validate that redirect_path is a relative path starting with '/' and NOT '//'."""
+    if not path or not isinstance(path, str):
+        return default
+    cleaned = path.strip()
+    if not cleaned.startswith("/") or cleaned.startswith("//") or "\\" in cleaned:
+        return default
+    if any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        return default
+    return cleaned
+
+
 def _whatsapp_redirect_uri() -> str:
     return os.environ.get("FACEBOOK_REDIRECT_URI") or f"{CHATTY_BACKEND_URL}/auth/whatsapp/callback"
 
 
 def _whatsapp_redirect(frontend: str, path: str, status: str) -> RedirectResponse:
-    separator = "&" if "?" in path else "?"
-    return RedirectResponse(f"{frontend}{path}{separator}whatsapp={status}")
+    safe_path = _safe_redirect_path(path, "/dashboard?tab=integrations")
+    separator = "&" if "?" in safe_path else "?"
+    return RedirectResponse(f"{frontend}{safe_path}{separator}whatsapp={status}")
 
 
 @router.post("/api/integrations/whatsapp/start")
@@ -98,13 +117,14 @@ async def whatsapp_start(
 async def whatsapp_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     if not state:
         return _whatsapp_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "error")
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(state, secret, algorithms=["HS256"])
         auth_user_id = claims["sub"]
         bot_id = claims["bot_id"]
         origin = (claims.get("origin") or "").rstrip("/")
         frontend = origin if origin in ALLOWED_ORIGINS else CHATTY_FRONTEND_URL
-        path = claims.get("path") or "/dashboard?tab=integrations"
+        path = _safe_redirect_path(claims.get("path"), "/dashboard?tab=integrations")
     except (jwt.PyJWTError, KeyError):
         return _whatsapp_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "error")
     if error or not code:
@@ -231,8 +251,9 @@ def _instagram_redirect_uri() -> str:
 
 
 def _channel_redirect(frontend: str, path: str, param: str, status: str) -> RedirectResponse:
-    separator = "&" if "?" in path else "?"
-    return RedirectResponse(f"{frontend}{path}{separator}{param}={status}")
+    safe_path = _safe_redirect_path(path, "/dashboard?tab=integrations")
+    separator = "&" if "?" in safe_path else "?"
+    return RedirectResponse(f"{frontend}{safe_path}{separator}{param}={status}")
 
 
 @router.post("/api/integrations/messenger/start")
@@ -267,13 +288,14 @@ async def messenger_start(
 async def messenger_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     if not state:
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "messenger", "error")
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(state, secret, algorithms=["HS256"])
         auth_user_id = claims["sub"]
         bot_id = claims["bot_id"]
         origin = (claims.get("origin") or "").rstrip("/")
         frontend = origin if origin in ALLOWED_ORIGINS else CHATTY_FRONTEND_URL
-        path = claims.get("path") or "/dashboard?tab=integrations"
+        path = _safe_redirect_path(claims.get("path"), "/dashboard?tab=integrations")
     except (jwt.PyJWTError, KeyError):
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "messenger", "error")
     if error or not code:
@@ -440,13 +462,14 @@ async def instagram_start(
 async def instagram_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     if not state:
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "instagram", "error")
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(state, secret, algorithms=["HS256"])
         auth_user_id = claims["sub"]
         bot_id = claims["bot_id"]
         origin = (claims.get("origin") or "").rstrip("/")
         frontend = origin if origin in ALLOWED_ORIGINS else CHATTY_FRONTEND_URL
-        path = claims.get("path") or "/dashboard?tab=integrations"
+        path = _safe_redirect_path(claims.get("path"), "/dashboard?tab=integrations")
     except (jwt.PyJWTError, KeyError):
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "instagram", "error")
     if error or not code:
@@ -575,13 +598,14 @@ async def tiktok_start(
 async def tiktok_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     if not state:
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "tiktok", "error")
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(state, secret, algorithms=["HS256"])
         auth_user_id = claims["sub"]
         bot_id = claims["bot_id"]
         origin = (claims.get("origin") or "").rstrip("/")
         frontend = origin if origin in ALLOWED_ORIGINS else CHATTY_FRONTEND_URL
-        path = claims.get("path") or "/dashboard?tab=integrations"
+        path = _safe_redirect_path(claims.get("path"), "/dashboard?tab=integrations")
     except (jwt.PyJWTError, KeyError):
         return _channel_redirect(CHATTY_FRONTEND_URL, "/dashboard?tab=integrations", "tiktok", "error")
     if error or not code:
@@ -1140,39 +1164,43 @@ def _mint_state(
     auth_user_id: str, origin_url: str = "", redirect_path: str = "/dashboard/integrations",
     mode: str = "primary", extra_claims: Optional[dict[str, Any]] = None,
 ) -> str:
+    secret = require_function_secret()
+    safe_path = _safe_redirect_path(redirect_path, "/dashboard/integrations")
     payload = {
         "sub": auth_user_id,
         "exp": int(time.time()) + 600,
-        "path": redirect_path,
+        "path": safe_path,
         "mode": mode,
     }
     if origin_url:
         payload["origin"] = origin_url
     if extra_claims:
         payload.update(extra_claims)
-    return jwt.encode(payload, FUNCTION_SECRET, algorithm="HS256")
+    return jwt.encode(payload, secret, algorithm="HS256")
 
 
 def _decode_state_claim(state: str, key: str) -> Optional[str]:
     """Reads one extra (non-standard) claim out of an OAuth state JWT - used
     for PKCE's code_verifier, which has to survive the redirect round-trip
     statelessly."""
+    secret = require_function_secret()
     try:
-        return jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"]).get(key)
+        return jwt.decode(state, secret, algorithms=["HS256"]).get(key)
     except jwt.PyJWTError:
         return None
 
 
 def _decode_state(state: str) -> tuple[Optional[str], str, str, str]:
     """Decode OAuth state JWT. Returns (auth_user_id, frontend_url, redirect_path, mode)."""
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(state, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(state, secret, algorithms=["HS256"])
         origin = claims.get("origin", "").rstrip("/")
         # Validate origin is an allowed frontend to prevent open-redirect
         if origin and origin not in ALLOWED_ORIGINS:
             origin = ""
         frontend = origin or CHATTY_FRONTEND_URL
-        redirect_path = claims.get("path", "/dashboard/integrations")
+        redirect_path = _safe_redirect_path(claims.get("path"), "/dashboard/integrations")
         return claims["sub"], frontend, redirect_path, claims.get("mode", "primary")
     except jwt.PyJWTError:
         return None, CHATTY_FRONTEND_URL, "/dashboard/integrations", "primary"
@@ -1233,13 +1261,15 @@ async def google_start(
     if member_id:
         extra_claims["member_id"] = member_id
     state = _mint_state(user["auth_user_id"], origin_url=origin, redirect_path=redirect_path, mode=mode, extra_claims=extra_claims or None)
-    # Calendar-only scope for teammates: strictly NO Drive or Gmail permissions
+    # Default to least-privilege CHATTY_SCOPES for ALL origins (including self-hosted).
+    # Calendar-only scope for teammates strictly excludes Drive and Gmail; full Kin SCOPES
+    # are granted only when explicitly requested via scope_type="kin_full".
     if scope_type == "calendar":
         scopes = g.GOOGLE_CALENDAR_ONLY_SCOPES
-    elif is_chatty:
-        scopes = g.CHATTY_SCOPES
+    elif scope_type == "kin_full":
+        scopes = g.SCOPES
     else:
-        scopes = None
+        scopes = g.CHATTY_SCOPES
     return {"url": g.auth_url(state, scopes=scopes)}
 
 
@@ -1698,13 +1728,19 @@ async def microsoft_start(
     if member_id:
         extra_claims["member_id"] = member_id
     state = _mint_state(user["auth_user_id"], origin_url=origin, redirect_path=redirect_path, extra_claims=extra_claims or None)
-    scopes = ms.MICROSOFT_CALENDAR_ONLY_SCOPES if scope_type == "calendar" else None
+    if scope_type == "calendar":
+        scopes = ms.MICROSOFT_CALENDAR_ONLY_SCOPES
+    elif scope_type == "kin_full":
+        scopes = ms.SCOPES
+    else:
+        scopes = ms.CHATTY_MS_SCOPES
     return {"url": ms.auth_url(state, scopes=scopes)}
 
 
 @router.get("/auth/microsoft/callback")
 async def microsoft_callback(code: str, state: str):
     auth_user_id, frontend, redirect_path, _mode = _decode_state(state)
+    target_bot_id = _decode_state_claim(state, "bot_id")
     if not auth_user_id:
         return RedirectResponse(f"{frontend}{redirect_path}?microsoft=error")
     try:

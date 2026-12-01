@@ -8,21 +8,18 @@ import { getOnColor, hexToRgb } from "./color-contrast";
 import { normalizeWidgetStyle } from "./widget-style";
 import "./standalone.css";
 import "katex/dist/katex.min.css";
-import { VoiceAgentPanel } from "../../../src/components/voice/VoiceAgentPanel";
 import {
   Bot,
   Headphones,
   Sparkles,
   MessageSquare,
   MessageCircle,
-  Mic,
-  AudioWaveform,
   User,
   X,
   type LucideIcon,
 } from "lucide-react";
 
-const BACKEND_URL =
+const DEFAULT_BACKEND_URL =
   (typeof process !== "undefined" ? process.env?.NEXT_PUBLIC_BACKEND_URL : undefined) ??
   "https://api.chatty.personaliai.com";
 
@@ -51,8 +48,7 @@ const LAUNCHER_STYLES: Record<string, { bg: string; radius: string; shadow: stri
 };
 
 // Named presets, not raw pixel props, so a bot owner's saved choice keeps
-// working even if these numbers are retuned later. "default" matches this
-// widget's original, pre-customization size exactly.
+// working even if these numbers are retuned later.
 const PANEL_SIZE_PRESETS: Record<string, { width: number; height: number }> = {
   compact: { width: 320, height: 460 },
   default: { width: 380, height: 560 },
@@ -77,6 +73,11 @@ function getLauncherRadius(shape: string | undefined, presetRadius: string | und
   return presetRadius || "50%";
 }
 
+function parsePositionSide(position: string | null | undefined): "left" | "right" {
+  const normalized = String(position || "right").trim().toLowerCase();
+  return normalized === "left" || normalized === "bottom-left" ? "left" : "right";
+}
+
 interface TriggerRule {
   type: string;
   value?: string | number;
@@ -87,7 +88,7 @@ export interface ChattyWidgetApi {
   identify: (token: string) => Promise<void>;
   logout: () => Promise<void>;
   open: () => void;
-  openVoice: () => void;
+  openVoice: (displayMode?: "drawer" | "modal") => void;
   close: () => void;
   toggle: () => void;
 }
@@ -96,18 +97,16 @@ export interface StandaloneMountOptions {
   botId: string;
   color?: string | null;
   style?: string | null;
-  position?: "left" | "right";
+  position?: "left" | "right" | "bottom-left" | "bottom-right" | string;
   mobileFullscreen?: boolean;
   teaserEnabled?: boolean;
   soundEnabled?: boolean;
   mode?: "chat" | "voice";
   display?: "drawer" | "modal";
-  launcher?: "visible" | "none";
+  launcher?: "visible" | "default" | "none";
+  apiUrl?: string | null;
   onOpen?: () => void;
   onClose?: () => void;
-  // widget.js's documented `window.Chatty.open()/.close()/.toggle()` API -
-  // wired through here since the open/closed state lives inside this
-  // component, not in widget.js itself.
   onApiReady?: (api: ChattyWidgetApi) => void;
 }
 
@@ -122,12 +121,17 @@ export function ChattyStandaloneApp({
   mode = "chat",
   display = "drawer",
   launcher = "visible",
+  apiUrl,
   onOpen,
   onClose,
   onApiReady,
 }: StandaloneMountOptions) {
-  const side = position === "left" ? "left" : "right";
+  const backendUrl = (apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
+  const side = parsePositionSide(position);
+  const hideLauncher = launcher === "none";
+
   const [open, setOpen] = useState(false);
+  const [activeDisplay, setActiveDisplay] = useState<"drawer" | "modal">(display);
   const [voiceOpenRequest, setVoiceOpenRequest] = useState(0);
   const [unread, setUnread] = useState(0);
   const [coreReady, setCoreReady] = useState(false);
@@ -136,13 +140,22 @@ export function ChattyStandaloneApp({
     typeof window !== "undefined" ? window.innerWidth <= 480 : false
   );
 
-  // The bot owner's saved default (from the Customizer's "Chat Window Size"
-  // setting); customSize overrides it once a visitor drags the resize
-  // handle, for this browser tab's lifetime only - not persisted, so the
-  // widget starts back at the owner's default on the visitor's next visit.
+  useEffect(() => {
+    setActiveDisplay(display);
+  }, [display]);
+
   const [panelSize, setPanelSize] = useState("default");
   const [customSize, setCustomSize] = useState<{ width: number; height: number } | null>(null);
   const resizeDragRef = useRef<{ startX: number; startY: number; startW: number; startH: number } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  // Clean up any active window pointer listeners if the widget unmounts mid-drag.
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
 
   // Cached theme for instant zero-flash initial render
   const cachedTheme = (() => {
@@ -167,18 +180,20 @@ export function ChattyStandaloneApp({
   const [teaserVisible, setTeaserVisible] = useState(false);
   const [teaserText, setTeaserText] = useState(() => mode === "voice" ? "🎙️ Talk with our AI voice assistant" : "👋 Need help? Chat with us.");
   const triggerRulesRef = useRef<TriggerRule[]>([]);
-  const triggeredRef = useRef<Record<string, boolean>>({});
+
+  const openRef = useRef(open);
+  openRef.current = open;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
     const host = document.getElementById("chatty-widget-host");
     if (!host) return;
-    if (open && display === "modal") {
+    if (open && activeDisplay === "modal") {
       host.style.cssText = "position:fixed;inset:0;width:100%;height:100%;z-index:2147483646;pointer-events:auto;";
     } else {
       host.style.cssText = "position:fixed;bottom:0;right:0;width:auto;height:auto;z-index:2147483646;pointer-events:none;";
     }
-  }, [open, display]);
+  }, [open, activeDisplay]);
 
   const [notificationGranted, setNotificationGranted] = useState(() =>
     typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted"
@@ -297,22 +312,23 @@ export function ChattyStandaloneApp({
 
   useEffect(() => {
     let cancelled = false;
+    let teaserTimer: ReturnType<typeof setTimeout> | null = null;
 
     // Safety fallback: if network hangs or is blocked (e.g. adblocker), reveal after 4 seconds
     const safetyTimer = setTimeout(() => {
       if (!cancelled) setRevealed(true);
     }, 4000);
 
-    fetch(`${BACKEND_URL}/api/widget/theme?bot_id=${encodeURIComponent(botId)}&t=${Date.now()}`)
+    fetch(`${backendUrl}/api/widget/theme?bot_id=${encodeURIComponent(botId)}&t=${Date.now()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d) return;
         applyThemeData(d);
 
-        // Initialize teaser rules
-        if (teaserEnabled) {
-          setTimeout(() => {
-            if (!open) setTeaserVisible(true);
+        // Schedule proactive teaser bubble once per load (cleaned up on unmount)
+        if (teaserEnabled && !hideLauncher) {
+          teaserTimer = setTimeout(() => {
+            if (!cancelled && !openRef.current) setTeaserVisible(true);
           }, 6000);
         }
       })
@@ -326,8 +342,9 @@ export function ChattyStandaloneApp({
     return () => {
       cancelled = true;
       clearTimeout(safetyTimer);
+      if (teaserTimer) clearTimeout(teaserTimer);
     };
-  }, [botId, applyThemeData, teaserEnabled, open]);
+  }, [botId, backendUrl, applyThemeData, teaserEnabled, hideLauncher]);
 
   // Reveal strictly after both launcher customizations and ChatWidgetCore have settled
   useEffect(() => {
@@ -339,7 +356,7 @@ export function ChattyStandaloneApp({
     }
   }, [themeLoaded, coreReady]);
 
-  const handleOpen = (next: boolean) => {
+  const handleOpen = useCallback((next: boolean) => {
     setOpen(next);
     if (next) {
       setUnread(0);
@@ -351,29 +368,25 @@ export function ChattyStandaloneApp({
     } else {
       onClose?.();
     }
-  };
+  }, [mode, onOpen, onClose]);
 
-  // Expose imperative open/close/toggle once, matching widget.js's
-  // documented `window.Chatty.open()/.close()/.toggle()` API - these
-  // close over the latest `open` value via the ref below rather than
-  // re-firing onApiReady on every open/close toggle.
-  const openRef = useRef(open);
-  openRef.current = open;
   useEffect(() => {
     if (!onApiReady || !revealed) return;
     onApiReady({
-      identify: (token) => visitorIdentityClient(botId, BACKEND_URL).identify(token),
-      logout: () => visitorIdentityClient(botId, BACKEND_URL).logout(),
+      identify: (token) => visitorIdentityClient(botId, backendUrl).identify(token),
+      logout: () => visitorIdentityClient(botId, backendUrl).logout(),
       open: () => handleOpen(true),
-      openVoice: () => {
+      openVoice: (displayOverride?: "drawer" | "modal") => {
+        if (displayOverride === "modal" || displayOverride === "drawer") {
+          setActiveDisplay(displayOverride);
+        }
         handleOpen(true);
         setVoiceOpenRequest((value) => value + 1);
       },
       close: () => handleOpen(false),
       toggle: () => handleOpen(!openRef.current),
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onApiReady, revealed]);
+  }, [onApiReady, revealed, botId, backendUrl, handleOpen]);
 
   const iconColor = (() => {
     if (launcherIconOverride && launcherBg && launcherBg.startsWith("#") && launcherIconOverride.startsWith("#")) {
@@ -392,14 +405,9 @@ export function ChattyStandaloneApp({
   const panelWidth = customSize?.width ?? activePreset.width;
   const panelHeight = customSize?.height ?? activePreset.height;
 
-  // The panel is anchored by `bottom` + `[side]` (never top/left directly),
-  // so growing width/height alone already extends it away from whichever
-  // corner is pinned - no need to also reposition the panel while dragging.
-  // Only the sign of each delta flips with `side`, since dragging toward the
-  // panel's open interior always means "grow" regardless of which edge that
-  // is on screen.
   const handleResizePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     resizeDragRef.current = { startX: e.clientX, startY: e.clientY, startW: panelWidth, startH: panelHeight };
     const widthSign = side === "right" ? -1 : 1;
     const onMove = (ev: PointerEvent) => {
@@ -412,13 +420,19 @@ export function ChattyStandaloneApp({
         height: Math.min(MAX_PANEL_HEIGHT, Math.max(MIN_PANEL_HEIGHT, nextHeight)),
       });
     };
-    const onUp = () => {
+    const cleanup = () => {
       resizeDragRef.current = null;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   };
 
   const renderIcon = () => {
@@ -445,7 +459,7 @@ export function ChattyStandaloneApp({
   return (
     <div className="chatty-standalone-root font-sans antialiased text-foreground text-sm" style={{ colorScheme: "normal" }}>
       {/* Teaser Bubble */}
-      {teaserVisible && !open && teaserEnabled && (
+      {!hideLauncher && teaserVisible && !open && teaserEnabled && (
         <div
           onClick={() => handleOpen(true)}
           style={{
@@ -464,19 +478,9 @@ export function ChattyStandaloneApp({
             fontSize: "14px",
             lineHeight: 1.45,
             transition: "all 0.25s ease",
-            // The shadow host is pointer-events:none (so the widget doesn't
-            // block clicks elsewhere on the host page); only elements that
-            // opt back in with pointer-events:auto are actually clickable.
-            // This bubble never did, so both it and its dismiss button were
-            // visually present but inert to real clicks.
             pointerEvents: "auto",
           }}
         >
-          {/* A real <button>, not a bare <span>, and sized as an actual
-              28x28 tap target rather than tight to the "×" glyph (which was
-              only ~12x18px - below any usable touch-target size, easy to
-              miss on a real click/tap even though the handler itself was
-              always correct). */}
           <button
             type="button"
             aria-label="Dismiss"
@@ -533,22 +537,29 @@ export function ChattyStandaloneApp({
                 maxHeight: "100dvh",
                 borderRadius: "0px",
               }
-            : {
-                bottom: "92px",
-                [side]: "20px",
-                width: `${panelWidth}px`,
-                height: `${panelHeight}px`,
-                maxWidth: "calc(100vw - 40px)",
-                maxHeight: "calc(100vh - 120px)",
-                borderRadius: panelRadius,
-              }),
+            : activeDisplay === "modal"
+              ? {
+                  top: "50%",
+                  left: "50%",
+                  transform: open ? "translate(-50%, -50%)" : "translate(-50%, calc(-50% + 12px))",
+                  width: `${Math.max(panelWidth, 420)}px`,
+                  height: `${Math.max(panelHeight, 580)}px`,
+                  maxWidth: "calc(100vw - 32px)",
+                  maxHeight: "calc(100vh - 48px)",
+                  borderRadius: panelRadius,
+                }
+              : {
+                  bottom: hideLauncher ? "20px" : "92px",
+                  [side]: "20px",
+                  width: `${panelWidth}px`,
+                  height: `${panelHeight}px`,
+                  maxWidth: "calc(100vw - 40px)",
+                  maxHeight: "calc(100vh - 120px)",
+                  borderRadius: panelRadius,
+                }),
         }}
       >
-        {/* Resize handle - sits at the corner opposite the panel's anchored
-            corner (bottom+[side]), so dragging it always grows the panel
-            away from wherever it's pinned. Skipped on mobile fullscreen,
-            where the panel already fills the viewport. */}
-        {!(isMobile && mobileFullscreen) && (
+        {!(isMobile && mobileFullscreen) && activeDisplay !== "modal" && (
           <div
             onPointerDown={handleResizePointerDown}
             title="Drag to resize"
@@ -581,6 +592,7 @@ export function ChattyStandaloneApp({
         )}
         <ChatWidgetCore
           botId={botId}
+          apiUrl={backendUrl}
           forceFullscreen={isMobile && mobileFullscreen}
           notificationGranted={notificationGranted}
           onThemeLoaded={(themeData) => applyThemeData(themeData)}
@@ -588,7 +600,7 @@ export function ChattyStandaloneApp({
           onWidgetClose={() => handleOpen(false)}
           voiceOpenRequest={voiceOpenRequest}
           onAssistantMessage={() => {
-            if (!open) {
+            if (!openRef.current) {
               setUnread((u) => u + 1);
               playChime();
               if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
@@ -612,7 +624,7 @@ export function ChattyStandaloneApp({
               typeof window === "undefined" ||
               !("Notification" in window) ||
               Notification.permission !== "granted" ||
-              open
+              openRef.current
             )
               return;
             try {
@@ -629,8 +641,8 @@ export function ChattyStandaloneApp({
         />
       </div>
 
-      {/* Floating Launcher Button */}
-      {(!open || !(isMobile && mobileFullscreen)) && (
+      {/* Floating Launcher Button (omitted when launcher="none") */}
+      {!hideLauncher && (!open || !(isMobile && mobileFullscreen)) && (
         <button
           type="button"
           onClick={(e) => {
@@ -690,7 +702,6 @@ export function ChattyStandaloneApp({
           )}
         </button>
       )}
-
     </div>
   );
 }
@@ -715,13 +726,6 @@ export function mountChatty(
   };
 }
 
-// Just the chat panel (header, messages, composer) with no launcher button
-// or teaser bubble of its own - for a host page that already has its own
-// launcher chrome and only wants the panel itself. Same component and same
-// zero-iframe rendering as mountChatty above, just without
-// ChattyStandaloneApp's own launcher/teaser wrapped around it. Props mirror
-// ChatWidgetCoreProps (see ChatWidgetCore.tsx) rather than
-// StandaloneMountOptions.
 export function mountChattyPanel(
   target: HTMLElement | ShadowRoot,
   options: ChatWidgetCoreProps

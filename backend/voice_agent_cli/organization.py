@@ -1,4 +1,14 @@
-"""Resolve the single permitted Chatty organization account and its bot."""
+"""Resolve a Chatty tenant (owner user + bot) for the voice agent.
+
+Supports two modes:
+  * **Multi-tenant dynamic resolution (default, ``organization_email=None``)**:
+    Resolves ``bot_id`` (from LiveKit room dispatch metadata or ``CHATTY_BOT_ID``)
+    directly in ``chatty_bots``, then loads that bot's owning user from ``users``
+    and verifies the ownership linkage.
+  * **Optional single-tenant pinning (``VOICE_ORGANIZATION_EMAIL`` configured)**:
+    Pins the worker to one explicit owner email and verifies that any requested
+    ``bot_id`` belongs strictly to that owner.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +20,7 @@ from .config import VoiceSettings
 
 
 class OrganizationError(RuntimeError):
-    """Raised when the configured account cannot be resolved safely."""
+    """Raised when the configured account or bot cannot be resolved safely."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +37,7 @@ class OrganizationContext:
 
 
 class OrganizationRepository:
-    """Account resolver with an explicit email boundary."""
+    """Tenant resolver supporting dynamic multi-tenant bot lookup and optional email pinning."""
 
     def __init__(self, settings: VoiceSettings, *, load_plugins: bool = True) -> None:
         self.settings = settings
@@ -37,20 +47,107 @@ class OrganizationRepository:
             else load_chatty_core(settings)
         )
 
-    async def resolve(self, bot_id_override: str | None = None) -> OrganizationContext:
-        """Resolve the configured owner and one of that owner's bots.
+    async def _resolve_dynamic_by_bot_id(self, selected_bot_id: str) -> OrganizationContext:
+        """Resolve bot -> owner user dynamically for multi-tenant voice rooms."""
+        if not selected_bot_id:
+            raise OrganizationError(
+                "No bot_id provided. Pass bot_id in room dispatch metadata, "
+                "set CHATTY_BOT_ID, or configure VOICE_ORGANIZATION_EMAIL."
+            )
 
-        ``bot_id_override`` is supplied by the signed LiveKit room dispatch
-        metadata. It is still filtered through the fixed organization owner,
-        so a room can never switch this worker to another account.
-        """
-        email = self.settings.organization_email
+        try:
+            bot_result = await self.modules.run_db(
+                lambda: (
+                    self.modules.supabase.table("chatty_bots")
+                    .select("*")
+                    .eq("id", selected_bot_id)
+                    .limit(1)
+                    .execute()
+                )
+            )
+        except Exception as exc:
+            error_text = str(exc).lower()
+            if "chatty_bots" in error_text and (
+                "schema cache" in error_text or "pgrst205" in error_text
+            ):
+                raise OrganizationError(
+                    "The connected Supabase project is missing public.chatty_bots. "
+                    "Apply the Chatty Supabase migrations to the intended local "
+                    "project, then rerun the account check."
+                ) from exc
+            raise OrganizationError(
+                f"Could not query Chatty bot {selected_bot_id} ({type(exc).__name__})."
+            ) from exc
+
+        bots = bot_result.data or []
+        if not bots:
+            raise OrganizationError(f"Bot {selected_bot_id} was not found in Chatty.")
+
+        bot = bots[0]
+        owner_auth_id = bot.get("user_id")
+        if not owner_auth_id:
+            raise OrganizationError(f"Bot {selected_bot_id} has no owning user_id.")
+
         try:
             user_result = await self.modules.run_db(
                 lambda: (
                     self.modules.supabase.table("users")
                     .select("*")
-                    .ilike("email", email)
+                    .eq("auth_user_id", owner_auth_id)
+                    .limit(1)
+                    .execute()
+                )
+            )
+            users = user_result.data or []
+            # Compatibility fallback for local test fixtures that store the owner id in users.id
+            if not users:
+                fallback_result = await self.modules.run_db(
+                    lambda: (
+                        self.modules.supabase.table("users")
+                        .select("*")
+                        .eq("id", owner_auth_id)
+                        .limit(1)
+                        .execute()
+                    )
+                )
+                users = fallback_result.data or []
+        except Exception as exc:
+            raise OrganizationError(
+                f"Could not query owner user for bot {selected_bot_id} ({type(exc).__name__})."
+            ) from exc
+
+        if not users:
+            raise OrganizationError(
+                f"No owning Chatty user found for bot {selected_bot_id}."
+            )
+
+        owner = users[0]
+        owner_ids = {v for v in (owner.get("auth_user_id"), owner.get("id")) if v}
+        if owner_auth_id not in owner_ids:
+            raise OrganizationError(
+                "Resolved bot failed the organization ownership check."
+            )
+        return OrganizationContext(owner_user=owner, bot=bot, modules=self.modules)
+
+    async def resolve(self, bot_id_override: str | None = None) -> OrganizationContext:
+        """Resolve the tenant owner and bot.
+
+        * When ``VOICE_ORGANIZATION_EMAIL`` is unset (``None``), dynamically
+          resolves ``bot_id`` -> ``chatty_bots`` -> owning user in ``users``.
+        * When ``VOICE_ORGANIZATION_EMAIL`` is configured, pins resolution to
+          that owner email so a room can never switch the worker to another account.
+        """
+        selected_bot_id = (bot_id_override or self.settings.chatty_bot_id or "").strip()
+        email = (self.settings.organization_email or "").strip().lower()
+        if not email:
+            return await self._resolve_dynamic_by_bot_id(selected_bot_id)
+
+        try:
+            user_result = await self.modules.run_db(
+                lambda: (
+                    self.modules.supabase.table("users")
+                    .select("*")
+                    .eq("email", email)
                     .limit(1)
                     .execute()
                 )
@@ -64,14 +161,10 @@ class OrganizationRepository:
         if not users:
             raise OrganizationError(
                 f"No Chatty user found for {email}. Check SUPABASE_URL, "
-                "SUPABASE_SECRET_KEY, and the account email."
+                "SUPABASE_SECRET_KEY, and VOICE_ORGANIZATION_EMAIL."
             )
 
         owner = users[0]
-        # Chatty stores the internal profile id in ``users.id`` but stores the
-        # Supabase Auth subject in ``chatty_bots.user_id``. Older local test
-        # fixtures only have ``id``, so retain that as a compatibility
-        # fallback while preferring the real auth id in production.
         owner_auth_id = owner.get("auth_user_id") or owner.get("id")
         if not owner_auth_id:
             raise OrganizationError(f"Chatty user {email} has no database id.")
@@ -99,12 +192,7 @@ class OrganizationRepository:
                 f"Could not query Chatty bots for {email} ({type(exc).__name__})."
             ) from exc
         bots = bot_result.data or []
-        selected_bot_id = bot_id_override or self.settings.chatty_bot_id
         if selected_bot_id:
-            # Keep the explicit selector scoped to the already ownership-
-            # filtered result. This avoids relying on a PostgREST UUID filter
-            # that is inconsistent with the project's current Secret Key
-            # gateway while preserving the ownership boundary.
             bots = [
                 bot
                 for bot in bots
@@ -115,7 +203,7 @@ class OrganizationRepository:
             raise OrganizationError(
                 f"No {selector} belonging to {email} was found in Chatty."
             )
-        if not self.settings.chatty_bot_id and len(bots) > 1:
+        if not selected_bot_id and len(bots) > 1:
             raise OrganizationError(
                 f"{email} owns {len(bots)} Chatty bots. Set CHATTY_BOT_ID "
                 "to select one explicitly; refusing ambiguous account resolution."

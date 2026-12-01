@@ -16,6 +16,7 @@ LiteLLM based on which provider it belongs to - mirrors the GEMINI_API_KEY
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import ast
@@ -27,11 +28,13 @@ from typing import Any, Optional
 
 import litellm
 
+from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError, CircuitBreakerRegistry
 from app.core.clients import supabase
 from app.core.config import GEMINI_API_KEY, GOOGLE_CLOUD_LOCATION, GOOGLE_CLOUD_PROJECT, OPENROUTER_API_KEY, USE_VERTEX_AI
 from app.core.db import run_db
 
 logger = logging.getLogger("chatty.ai")
+_BACKGROUND_USAGE_TASKS: set[asyncio.Task[Any]] = set()
 
 
 class PartialStreamError(RuntimeError):
@@ -165,7 +168,7 @@ if GOOGLE_CLOUD_PROJECT:
     litellm.vertex_project = GOOGLE_CLOUD_PROJECT
     litellm.vertex_location = GOOGLE_CLOUD_LOCATION
 
-_BYOK_PROVIDER_PREFIXES = ("openai/", "anthropic/", "openrouter/")
+_BYOK_PROVIDER_PREFIXES = ("openai/", "anthropic/", "openrouter/", "groq/")
 _TRANSIENT_EXCEPTIONS = (
     litellm.RateLimitError,
     litellm.InternalServerError,
@@ -173,6 +176,33 @@ _TRANSIENT_EXCEPTIONS = (
     litellm.Timeout,
     litellm.APIConnectionError,
 )
+
+
+def _provider_breaker(litellm_model: str) -> CircuitBreaker:
+    """Resolve the CircuitBreaker for an LLM/embedding provider."""
+    provider, _ = _split_provider_model(litellm_model)
+    service_name = "gemini" if provider in ("gemini", "vertex_ai") else (provider or "llm")
+    return CircuitBreakerRegistry.get_instance().get_or_create(service_name)
+
+
+def _schedule_usage_log(**kwargs: Any) -> None:
+    """Fire-and-forget non-blocking AI usage telemetry."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    coro = _log_usage(**kwargs)
+    task = loop.create_task(coro)
+    _BACKGROUND_USAGE_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task[Any]) -> None:
+        _BACKGROUND_USAGE_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc is not None:
+                logger.debug("Background AI usage logging task error: %s", exc)
+
+    task.add_done_callback(_on_done)
 
 
 def _is_unrecoverable_key_error(exc: Exception) -> bool:
@@ -195,7 +225,7 @@ def _is_unrecoverable_key_error(exc: Exception) -> bool:
 def resolve_gemini_model(name: str) -> str:
     """Prefix a bare Gemini or Gemma model name for LiteLLM. Already-prefixed model
     strings (any provider) pass through unchanged."""
-    if name.startswith(("openrouter/", "openai/", "anthropic/", "vertex_ai/", "gemini/")):
+    if name.startswith(("openrouter/", "openai/", "anthropic/", "groq/", "vertex_ai/", "gemini/")):
         return name
     clean = name.strip()
     if clean in ("gemma", "gemma-4-31b", "gemma-4-31b-it"):
@@ -372,6 +402,7 @@ async def chat(
     )
     last_err: Optional[Exception] = None
 
+    primary_breaker = _provider_breaker(model)
     for attempt in range(max_attempts):
         start = time.monotonic()
         try:
@@ -381,13 +412,19 @@ async def chat(
             elif model.startswith("gemini/") or model.startswith("vertex_ai/"):
                 attempt_kwargs.pop("api_key", None)
             attempt_kwargs.setdefault("timeout", 30.0)
-            resp = await litellm.acompletion(model=model, messages=messages, **attempt_kwargs)
-            await _log_usage(
+            resp = await primary_breaker.call(
+                litellm.acompletion, model=model, messages=messages, **attempt_kwargs
+            )
+            _schedule_usage_log(
                 response=resp, litellm_model=model, call_type=call_type, bot_id=bot_id,
                 session_id=session_id, is_byok=is_byok,
                 latency_ms=int((time.monotonic() - start) * 1000),
             )
             return resp
+        except CircuitBreakerOpenError as exc:
+            last_err = exc
+            logger.warning("Circuit breaker OPEN for %s; failing fast to fallback models: %s", model, exc)
+            break
         except _TRANSIENT_EXCEPTIONS as exc:
             last_err = exc
             # If the error is a hard daily quota exhaustion (e.g. 429 RESOURCE_EXHAUSTED
@@ -410,7 +447,7 @@ async def chat(
             await asyncio.sleep(backoff)
         except Exception as exc:  # noqa: BLE001
             last_err = exc
-            await _log_usage(
+            _schedule_usage_log(
                 response=None, litellm_model=model, call_type=call_type, bot_id=bot_id,
                 session_id=session_id, is_byok=is_byok, success=False, error=str(exc),
                 latency_ms=int((time.monotonic() - start) * 1000),
@@ -423,14 +460,18 @@ async def chat(
     for fallback_model in candidates[1:]:
         logger.warning("falling back from %s to %s", model, fallback_model)
         start = time.monotonic()
+        fb_breaker = _provider_breaker(fallback_model)
         try:
             fb_kwargs = dict(kwargs)
             if fallback_model.startswith("openrouter/"):
                 fb_kwargs.setdefault("api_key", os.environ.get("OPENROUTER_API_KEY") or OPENROUTER_API_KEY)
             elif fallback_model.startswith("gemini/") or fallback_model.startswith("vertex_ai/"):
                 fb_kwargs.pop("api_key", None)
-            resp = await litellm.acompletion(model=fallback_model, messages=messages, **fb_kwargs)
-            await _log_usage(
+            fb_kwargs.setdefault("timeout", 30.0)
+            resp = await fb_breaker.call(
+                litellm.acompletion, model=fallback_model, messages=messages, **fb_kwargs
+            )
+            _schedule_usage_log(
                 response=resp, litellm_model=fallback_model, call_type=call_type, bot_id=bot_id,
                 session_id=session_id, is_byok=is_byok,
                 latency_ms=int((time.monotonic() - start) * 1000),
@@ -438,7 +479,7 @@ async def chat(
             return resp
         except Exception as exc:  # noqa: BLE001
             last_err = exc
-            await _log_usage(
+            _schedule_usage_log(
                 response=None, litellm_model=fallback_model, call_type=call_type, bot_id=bot_id,
                 session_id=session_id, is_byok=is_byok, success=False, error=str(exc),
                 latency_ms=int((time.monotonic() - start) * 1000),
@@ -482,7 +523,9 @@ async def chat_stream(
         elif m.startswith("gemini/") or m.startswith("vertex_ai/"):
             run_kwargs.pop("api_key", None)
         run_kwargs.setdefault("timeout", 35.0)
-        stream = await litellm.acompletion(
+        stream_breaker = _provider_breaker(m)
+        stream = await stream_breaker.call(
+            litellm.acompletion,
             model=m, messages=messages, stream=True,
             stream_options={"include_usage": True}, **run_kwargs,
         )
@@ -540,7 +583,7 @@ async def chat_stream(
                             slot["function"]["arguments"] += tc.function.arguments
         except Exception as exc:
             if on_token and emitted_chars:
-                await _log_usage(
+                _schedule_usage_log(
                     response=None,
                     litellm_model=m,
                     call_type=call_type,
@@ -573,7 +616,7 @@ async def chat_stream(
             usage = getattr(rebuilt, "usage", None)
         except Exception:  # noqa: BLE001 - usage/cost logging must never break the actual reply
             logger.warning("stream_chunk_builder failed for %s", m, exc_info=True)
-        await _log_usage(
+        _schedule_usage_log(
             response=rebuilt, litellm_model=m, call_type=call_type,
             bot_id=bot_id, session_id=session_id,
             latency_ms=int((time.monotonic() - start) * 1000),
@@ -647,16 +690,21 @@ async def embed(
     """Embedding call, logged the same way as chat(). Returns a LiteLLM
     EmbeddingResponse (response.data[i]["embedding"])."""
     start = time.monotonic()
+    embed_kwargs = dict(kwargs)
+    embed_kwargs.setdefault("timeout", 30.0)
+    embed_breaker = _provider_breaker(model)
     try:
-        resp = await litellm.aembedding(model=model, input=input, **kwargs)
-        await _log_usage(
+        resp = await embed_breaker.call(
+            litellm.aembedding, model=model, input=input, **embed_kwargs
+        )
+        _schedule_usage_log(
             response=resp, litellm_model=model, call_type=call_type, bot_id=bot_id,
             session_id=session_id,
             latency_ms=int((time.monotonic() - start) * 1000),
         )
         return resp
     except Exception as exc:  # noqa: BLE001
-        await _log_usage(
+        _schedule_usage_log(
             response=None, litellm_model=model, call_type=call_type, bot_id=bot_id,
             session_id=session_id,
             success=False, error=str(exc), latency_ms=int((time.monotonic() - start) * 1000),

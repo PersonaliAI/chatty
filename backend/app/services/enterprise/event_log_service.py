@@ -138,8 +138,16 @@ class EventLogService:
         )
 
     @staticmethod
-    async def replay_dead_letter(event_id: str) -> bool:
-        """Reset a dead-letter event to pending for immediate retry."""
+    async def replay_dead_letter(event_id: str, bot_id: Optional[str] = None) -> bool:
+        """Reset a dead-letter event to pending for immediate retry, strictly
+        scoped by ``bot_id`` and ``status == 'dead_letter'``."""
+        if not bot_id:
+            raise ValueError("bot_id is required to replay a dead-letter event")
+        try:
+            bot_uuid = str(UUID(bot_id))
+        except (ValueError, TypeError):
+            bot_uuid = bot_id
+
         res = await run_db(
             lambda: supabase.table("chatty_event_log")
             .update({
@@ -149,6 +157,8 @@ class EventLogService:
                 "last_error": None,
             })
             .eq("id", event_id)
+            .eq("bot_id", bot_uuid)
+            .eq("status", "dead_letter")
             .execute()
         )
         return bool(res.data)

@@ -294,11 +294,16 @@ async def test_ai_agent_create_payment_checkout_tool():
     inserted_orders = []
 
     class FakeAgentCheckoutDB:
+        def __init__(self, allow_custom: bool = False):
+            self._allow_custom = allow_custom
+
         def table(self, name: str):
             self._t = name
             return self
         def select(self, *args, **kwargs): return self
         def eq(self, *args): return self
+        def ilike(self, *args): return self
+        def contains(self, *args): return self
         def limit(self, *args): return self
         def insert(self, payload):
             if self._t == "chatty_orders":
@@ -314,15 +319,29 @@ async def test_ai_agent_create_payment_checkout_tool():
                     "ai_payment_allowed": True,
                     "ai_max_amount_cents": 20000,  # $200.00 cap
                     "secret_key_encrypted": encrypt_secret("polar_oat_test_key"),
-                    "extra_config": {"organization_id": "org_123"},
+                    "extra_config": {
+                        "organization_id": "org_123",
+                        "allow_custom_checkout_amount": self._allow_custom,
+                    },
                 }])
             if self._t == "chatty_leads":
                 return MockDBResult([{"name": "Maya Lin", "email": "maya@acme.io", "phone": "+15550100", "country": "US"}])
             return MockDBResult([])
 
-    fake_db = FakeAgentCheckoutDB()
+    # 0. Arbitrary custom amounts without a catalog product are blocked unless explicitly enabled
+    strict_db = FakeAgentCheckoutDB(allow_custom=False)
+    blocked_res = await _create_payment_checkout(
+        {"title": "Unverified Custom Item", "amount_dollars": 49.00},
+        user={"id": "u1"},
+        supabase=strict_db,
+        context={"bot_id": "bot_123", "session_id": "sess_abc"},
+    )
+    assert blocked_res.get("custom_amount_blocked") is True
+    assert len(inserted_orders) == 0
 
-    # 1. Amount exceeding $200.00 cap is blocked
+    fake_db = FakeAgentCheckoutDB(allow_custom=True)
+
+    # 1. Amount exceeding $200.00 cap is blocked (even when custom checkout amounts are explicitly enabled)
     capped_res = await _create_payment_checkout(
         {"title": "Enterprise Custom Setup", "amount_dollars": 350.00},
         user={"id": "u1"},

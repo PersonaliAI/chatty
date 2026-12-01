@@ -80,6 +80,7 @@ class CircuitBreaker:
         self._state: CircuitState = CircuitState.CLOSED
         self._stats = CircuitStats()
         self._lock = asyncio.Lock()
+        self._half_open_probe_in_flight: bool = False
 
     @property
     def state(self) -> CircuitState:
@@ -147,16 +148,27 @@ class CircuitBreaker:
                     )
 
     async def call(self, func: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any) -> T:
-        """Execute the async function protected by this circuit breaker."""
-        current_state = self.state
+        """Execute the async function protected by this circuit breaker.
 
-        if current_state == CircuitState.OPEN:
-            self._stats.rejected_calls += 1
-            retry_after = self.get_retry_after()
-            raise CircuitBreakerOpenError(self.name, retry_after)
+        In HALF_OPEN state, enforces a single-probe concurrency gate
+        (``_half_open_probe_in_flight``) so concurrent callers cannot stampede a
+        recovering downstream dependency.
+        """
+        is_half_open_probe = False
+        async with self._lock:
+            current_state = self.state
+            if current_state == CircuitState.OPEN:
+                self._stats.rejected_calls += 1
+                retry_after = self.get_retry_after()
+                raise CircuitBreakerOpenError(self.name, retry_after)
 
-        if current_state == CircuitState.HALF_OPEN:
-            self._state = CircuitState.HALF_OPEN
+            if current_state == CircuitState.HALF_OPEN:
+                if self._half_open_probe_in_flight:
+                    self._stats.rejected_calls += 1
+                    raise CircuitBreakerOpenError(self.name, retry_after=1.0)
+                self._state = CircuitState.HALF_OPEN
+                self._half_open_probe_in_flight = True
+                is_half_open_probe = True
 
         try:
             res = await func(*args, **kwargs)
@@ -168,6 +180,10 @@ class CircuitBreaker:
             ):
                 await self._on_failure(exc)
             raise
+        finally:
+            if is_half_open_probe:
+                async with self._lock:
+                    self._half_open_probe_in_flight = False
 
     def to_dict(self) -> dict[str, Any]:
         """Inspection snapshot for healthchecks and monitoring."""
@@ -193,6 +209,7 @@ class CircuitBreaker:
         """Manual administrative reset."""
         self._state = CircuitState.CLOSED
         self._stats = CircuitStats()
+        self._half_open_probe_in_flight = False
 
 
 class CircuitBreakerRegistry:

@@ -1,6 +1,6 @@
 # Chatty LiveKit voice agent
 
-Chatty voice uses the LiveKit Cloud server at `wss://chatty-ycs5leef.livekit.cloud`.
+Chatty voice connects to your configured LiveKit Cloud or self-hosted LiveKit server (for example `wss://<your-project>.livekit.cloud`, configured via `LIVEKIT_URL` in the backend environment).
 Clients never receive LiveKit API keys or secrets. They request a short-lived
 participant token from Chatty and then connect with an official LiveKit client.
 
@@ -26,7 +26,7 @@ Content-Type: application/json
   "session_id": "chatty-session-id",
   "room_nonce": "fresh-connection-attempt-id",
   "participant_name": "Visitor",
-  "visitor_timezone": "Asia/Colombo"
+  "visitor_timezone": "America/New_York"
 }
 ```
 
@@ -44,7 +44,7 @@ Response:
 
 ```json
 {
-  "serverUrl": "wss://chatty-ycs5leef.livekit.cloud",
+  "serverUrl": "wss://<your-project>.livekit.cloud",
   "participantToken": "short-lived-jwt",
   "roomName": "chatty-YOUR_BOT_ID-chatty-session-id",
   "participantName": "Visitor"
@@ -74,13 +74,16 @@ LiveKit client SDK and render native controls, or use the SDK's existing
 
 ## Local verification
 
+From the root of your Chatty repository checkout:
+
 ```powershell
-cd D:\Documents\_personaliai\chatty\backend
+cd backend
 $env:CHATTY_BOT_ID = "YOUR_BOT_ID"
 .\voice_agent_cli\run-local.ps1 doctor
 .\voice_agent_cli\run-local.ps1 console
 ```
 
 The Chatty HTTP backend must be running with the voice migration applied and
-the LiveKit settings configured. The worker must use the same agent name as
-the backend's `LIVEKIT_AGENT_NAME` setting.
+the LiveKit settings (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`,
+`LIVEKIT_AGENT_NAME`) configured in your environment. The worker must use the
+same agent name as the backend's `LIVEKIT_AGENT_NAME` setting.

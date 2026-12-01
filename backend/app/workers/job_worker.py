@@ -1,4 +1,5 @@
-"""Redis Streams worker with explicit retry and dead-letter semantics."""
+"""Redis Streams worker with explicit retry, bounded concurrency, non-blocking
+delayed requeue, and dead-letter semantics."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ class PermanentJobError(ValueError):
     the bounded retry/backoff behavior used for transient outages.
     """
 
+
 JobHandler = Callable[[Mapping[str, Any]], Any | Awaitable[Any]]
 
 
@@ -44,11 +46,13 @@ class JobEnvelope:
 
 
 class RedisStreamWorker:
-    """Consume jobs using a Redis consumer group.
+    """Consume jobs using a Redis consumer group with bounded concurrency.
 
-    A message is acknowledged only after its handler succeeds. Failures are
-    re-published with an incremented attempt count; poison messages are copied
-    to the dead-letter stream and acknowledged so they cannot block the group.
+    A message is acknowledged only after its handler succeeds. Transient
+    failures are scheduled for non-blocking delayed requeue (via a Redis ZSET
+    when supported, or asynchronously without holding a concurrency slot);
+    poison messages are copied to the dead-letter stream and acknowledged so
+    they cannot block the group.
     """
 
     def __init__(
@@ -59,7 +63,9 @@ class RedisStreamWorker:
         group: str = "chatty-workers",
         consumer: str = "worker-1",
         dead_letter_stream: str | None = None,
+        delayed_queue_key: str | None = None,
         max_attempts: int = 5,
+        max_concurrency: int = 8,
         pending_idle_ms: int = 60_000,
         recover_count: int = 10,
         retry_backoff_base_seconds: float = 0.0,
@@ -73,6 +79,8 @@ class RedisStreamWorker:
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be positive")
         if pending_idle_ms < 0:
             raise ValueError("pending_idle_ms must be non-negative")
         if recover_count < 1:
@@ -92,7 +100,9 @@ class RedisStreamWorker:
         self.group = group
         self.consumer = consumer
         self.dead_letter_stream = dead_letter_stream or f"{stream}:dead-letter"
+        self.delayed_queue_key = delayed_queue_key or f"{stream}:delayed"
         self.max_attempts = max_attempts
+        self.max_concurrency = max_concurrency
         self.pending_idle_ms = pending_idle_ms
         self.recover_count = recover_count
         self.retry_backoff_base_seconds = retry_backoff_base_seconds
@@ -216,7 +226,73 @@ class RedisStreamWorker:
             attempts=int(fields.get("attempts", 0) or 0),
         )
 
-    async def _retry_or_dead_letter(self, job: JobEnvelope, error: Exception) -> None:
+    def _supports_delayed_zset(self) -> bool:
+        return (
+            callable(getattr(self.client, "zadd", None))
+            and callable(getattr(self.client, "zrangebyscore", None))
+            and callable(getattr(self.client, "zrem", None))
+        )
+
+    async def _promote_due_delayed_jobs(self) -> int:
+        """Move any due jobs from the Redis ZSET delayed queue back to the main stream."""
+        if not self._supports_delayed_zset():
+            return 0
+        now = time.time()
+        due_items = await self.client.zrangebyscore(
+            self.delayed_queue_key,
+            "-inf",
+            now,
+            start=0,
+            num=self.recover_count,
+        )
+        promoted = 0
+        for raw_member in due_items or []:
+            removed = await self.client.zrem(self.delayed_queue_key, raw_member)
+            if not removed:
+                continue
+            try:
+                envelope = json.loads(raw_member)
+                fields = envelope.get("fields") if isinstance(envelope, dict) else None
+                if isinstance(fields, dict):
+                    await self.client.xadd(
+                        self.stream, fields, maxlen=100_000, approximate=True
+                    )
+                    promoted += 1
+            except Exception:
+                logger.exception("Failed to promote delayed job back to stream")
+        return promoted
+
+    async def _requeue_with_delay(
+        self,
+        fields: dict[str, str],
+        delay_seconds: float,
+    ) -> None:
+        """Requeue ``fields`` onto ``self.stream`` after ``delay_seconds``.
+
+        Uses a non-blocking Redis ZSET when the client supports sorted sets so
+        the worker never sleeps inline; falls back to an async wait (executed
+        outside the concurrency semaphore) for minimal test doubles.
+        """
+        if delay_seconds > 0 and self._supports_delayed_zset():
+            due_at = time.time() + delay_seconds
+            member = json.dumps(
+                {"nonce": uuid.uuid4().hex, "fields": fields},
+                separators=(",", ":"),
+            )
+            await self.client.zadd(self.delayed_queue_key, {member: due_at})
+            return
+
+        if delay_seconds > 0:
+            await asyncio.sleep(delay_seconds)
+        await self.client.xadd(self.stream, fields, maxlen=100_000, approximate=True)
+
+    async def _retry_or_dead_letter(
+        self,
+        job: JobEnvelope,
+        error: Exception,
+        *,
+        delay_seconds: float = 0.0,
+    ) -> None:
         attempts = job.attempts + 1
         fields = {
             "name": job.name,
@@ -225,8 +301,12 @@ class RedisStreamWorker:
             "attempts": str(attempts),
             "last_error": str(error)[:500],
         }
-        destination = self.dead_letter_stream if attempts >= self.max_attempts else self.stream
-        await self.client.xadd(destination, fields, maxlen=100_000, approximate=True)
+        if attempts >= self.max_attempts:
+            await self.client.xadd(
+                self.dead_letter_stream, fields, maxlen=100_000, approximate=True
+            )
+        else:
+            await self._requeue_with_delay(fields, delay_seconds)
 
     async def _read_pending(self) -> list[tuple[str, list[tuple[str, Mapping[str, Any]]]]]:
         """Claim a bounded batch of stale deliveries after a worker restart.
@@ -248,7 +328,118 @@ class RedisStreamWorker:
         messages = result[1] if isinstance(result, (tuple, list)) and len(result) > 1 else []
         return [(self.stream, messages)] if messages else []
 
+    async def _process_one(
+        self,
+        stream_id: str,
+        fields: Mapping[str, Any],
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        """Process a single stream message under bounded concurrency.
+
+        Returns one of ``"succeeded"``, ``"retried"``, ``"dead_lettered"``, or
+        ``"error"``. Note that any fallback retry delay runs AFTER releasing
+        ``semaphore`` so delayed retries never starve active job slots.
+        """
+        failure_exc: Exception | None = None
+        async with semaphore:
+            try:
+                job = self._decode(stream_id, fields)
+                handler = self.handlers.get(job.name)
+                if handler is None:
+                    raise ValueError(f"no handler registered for {job.name}")
+                if await self._already_succeeded(job):
+                    await self.client.xack(self.stream, self.group, stream_id)
+                    return "succeeded"
+                processing_lock = await self._acquire_idempotency_lock(job)
+                try:
+                    lock = await self._acquire_concurrency_lock(job)
+                    try:
+                        result = handler(job.payload)
+                        if inspect.isawaitable(result):
+                            await result
+                        await self._mark_succeeded(job)
+                        await self.client.xack(self.stream, self.group, stream_id)
+                        return "succeeded"
+                    finally:
+                        await self._release_concurrency_lock(lock)
+                finally:
+                    await self._release_token_lock(processing_lock)
+            except Exception as exc:  # noqa: BLE001 - worker isolation boundary
+                failure_exc = exc
+
+        # Recovery / retry / dead-letter runs outside the execution semaphore
+        assert failure_exc is not None
+        try:
+            job = self._decode(stream_id, fields)
+        except Exception as decode_error:
+            malformed_payload = {
+                "raw_payload": str(fields.get("payload", ""))[:1_000],
+                "decode_error": str(decode_error)[:500],
+            }
+            await self.client.xadd(
+                self.dead_letter_stream,
+                {
+                    "name": str(fields.get("name") or "__malformed__")[:200],
+                    "payload": json.dumps(malformed_payload, separators=(",", ":")),
+                    "idempotency_key": str(fields.get("idempotency_key") or f"malformed:{stream_id}")[:200],
+                    "attempts": str(self.max_attempts),
+                    "last_error": str(failure_exc)[:500],
+                },
+                maxlen=100_000,
+                approximate=True,
+            )
+            await self.client.xack(self.stream, self.group, stream_id)
+            return "dead_lettered"
+
+        try:
+            if isinstance(failure_exc, PermanentJobError):
+                dlq_fields = {
+                    "name": job.name,
+                    "payload": json.dumps(dict(job.payload), separators=(",", ":")),
+                    "idempotency_key": job.idempotency_key,
+                    "attempts": str(max(self.max_attempts, job.attempts + 1)),
+                    "last_error": str(failure_exc)[:500],
+                }
+                await self.client.xadd(
+                    self.dead_letter_stream,
+                    dlq_fields,
+                    maxlen=100_000,
+                    approximate=True,
+                )
+                await self.client.xack(self.stream, self.group, stream_id)
+                return "dead_lettered"
+
+            if isinstance(failure_exc, (JobConcurrencyBusy, JobIdempotencyBusy)):
+                busy_delay = min(
+                    self.retry_backoff_cap_seconds,
+                    self.concurrency_busy_retry_delay_seconds * (2 ** job.attempts),
+                )
+                requeue_fields = {
+                    "name": job.name,
+                    "payload": json.dumps(dict(job.payload), separators=(",", ":")),
+                    "idempotency_key": job.idempotency_key,
+                    "attempts": str(job.attempts),
+                }
+                await self._requeue_with_delay(requeue_fields, busy_delay)
+                await self.client.xack(self.stream, self.group, stream_id)
+                return "retried"
+
+            retry_delay = 0.0
+            if job.attempts + 1 < self.max_attempts:
+                retry_delay = min(
+                    self.retry_backoff_cap_seconds,
+                    self.retry_backoff_base_seconds * (2 ** job.attempts),
+                )
+            await self._retry_or_dead_letter(job, failure_exc, delay_seconds=retry_delay)
+            await self.client.xack(self.stream, self.group, stream_id)
+            return "dead_lettered" if job.attempts + 1 >= self.max_attempts else "retried"
+        except Exception:
+            # Leave the original pending for a later recovery pass.
+            logger.exception("job recovery failed for %s", stream_id)
+            return "error"
+
     async def run_once(self, *, count: int = 10, block_ms: int = 1_000) -> dict[str, int]:
+        await self._promote_due_delayed_jobs()
         rows = await self._read_pending()
         rows.extend(await self.client.xreadgroup(
             groupname=self.group,
@@ -258,111 +449,38 @@ class RedisStreamWorker:
             block=block_ms,
         ) or [])
         stats = {"received": 0, "succeeded": 0, "retried": 0, "dead_lettered": 0}
+        batch: list[tuple[str, Mapping[str, Any]]] = []
         for _stream, messages in rows or []:
             for stream_id, fields in messages:
-                stats["received"] += 1
-                try:
-                    job = self._decode(stream_id, fields)
-                    handler = self.handlers.get(job.name)
-                    if handler is None:
-                        raise ValueError(f"no handler registered for {job.name}")
-                    if await self._already_succeeded(job):
-                        await self.client.xack(self.stream, self.group, stream_id)
-                        stats["succeeded"] += 1
-                        continue
-                    processing_lock = await self._acquire_idempotency_lock(job)
-                    try:
-                        lock = await self._acquire_concurrency_lock(job)
-                        try:
-                            result = handler(job.payload)
-                            if inspect.isawaitable(result):
-                                await result
-                            await self._mark_succeeded(job)
-                            await self.client.xack(self.stream, self.group, stream_id)
-                            stats["succeeded"] += 1
-                        finally:
-                            await self._release_concurrency_lock(lock)
-                    finally:
-                        await self._release_token_lock(processing_lock)
-                except Exception as exc:  # noqa: BLE001 - worker isolation boundary
-                    try:
-                        job = self._decode(stream_id, fields)
-                    except Exception as decode_error:
-                        # A malformed delivery cannot be decoded into a normal
-                        # retry envelope. Dead-letter it directly so one bad
-                        # producer payload cannot remain pending forever.
-                        malformed_payload = {
-                            "raw_payload": str(fields.get("payload", ""))[:1_000],
-                            "decode_error": str(decode_error)[:500],
-                        }
-                        await self.client.xadd(
-                            self.dead_letter_stream,
-                            {
-                                "name": str(fields.get("name") or "__malformed__")[:200],
-                                "payload": json.dumps(malformed_payload, separators=(",", ":")),
-                                "idempotency_key": str(fields.get("idempotency_key") or f"malformed:{stream_id}")[:200],
-                                "attempts": str(self.max_attempts),
-                                "last_error": str(exc)[:500],
-                            },
-                            maxlen=100_000,
-                            approximate=True,
-                        )
-                        await self.client.xack(self.stream, self.group, stream_id)
-                        stats["dead_lettered"] += 1
-                        continue
-                    try:
-                        if isinstance(exc, PermanentJobError):
-                            fields = {
-                                "name": job.name,
-                                "payload": json.dumps(dict(job.payload), separators=(",", ":")),
-                                "idempotency_key": job.idempotency_key,
-                                "attempts": str(max(self.max_attempts, job.attempts + 1)),
-                                "last_error": str(exc)[:500],
-                            }
-                            await self.client.xadd(
-                                self.dead_letter_stream,
-                                fields,
-                                maxlen=100_000,
-                                approximate=True,
-                            )
-                            await self.client.xack(self.stream, self.group, stream_id)
-                            stats["dead_lettered"] += 1
-                            continue
-                        if isinstance(exc, (JobConcurrencyBusy, JobIdempotencyBusy)):
-                            busy_delay = min(
-                                self.retry_backoff_cap_seconds,
-                                self.concurrency_busy_retry_delay_seconds * (2 ** job.attempts),
-                            )
-                            if busy_delay > 0:
-                                await asyncio.sleep(busy_delay)
-                            await self.client.xadd(
-                                self.stream,
-                                {
-                                    "name": job.name,
-                                    "payload": json.dumps(dict(job.payload), separators=(",", ":")),
-                                    "idempotency_key": job.idempotency_key,
-                                    "attempts": str(job.attempts),
-                                },
-                                maxlen=100_000,
-                                approximate=True,
-                            )
-                            await self.client.xack(self.stream, self.group, stream_id)
-                            stats["retried"] += 1
-                            continue
-                        if job.attempts + 1 < self.max_attempts:
-                            retry_delay = min(
-                                self.retry_backoff_cap_seconds,
-                                self.retry_backoff_base_seconds * (2 ** job.attempts),
-                            )
-                            if retry_delay > 0:
-                                await asyncio.sleep(retry_delay)
-                        await self._retry_or_dead_letter(job, exc)
-                        await self.client.xack(self.stream, self.group, stream_id)
-                        if job.attempts + 1 >= self.max_attempts:
-                            stats["dead_lettered"] += 1
-                        else:
-                            stats["retried"] += 1
-                    except Exception:
-                        # Leave the original pending for a later recovery pass.
-                        logger.exception("job recovery failed for %s", stream_id)
+                batch.append((stream_id, fields))
+
+        if not batch:
+            return stats
+
+        stats["received"] = len(batch)
+        semaphore = asyncio.Semaphore(self.max_concurrency)
+        outcomes = await asyncio.gather(
+            *(self._process_one(stream_id, fields, semaphore) for stream_id, fields in batch)
+        )
+        for outcome in outcomes:
+            if outcome in ("succeeded", "retried", "dead_lettered"):
+                stats[outcome] += 1
         return stats
+
+    async def run_forever(
+        self,
+        *,
+        stop_event: asyncio.Event | None = None,
+        count: int = 10,
+        block_ms: int = 1_000,
+    ) -> None:
+        """Continuously process jobs until ``stop_event`` is set or cancelled."""
+        shutdown = stop_event or asyncio.Event()
+        while not shutdown.is_set():
+            try:
+                stats = await self.run_once(count=count, block_ms=block_ms)
+                if stats["received"]:
+                    logger.info("worker batch=%s", stats)
+            except asyncio.CancelledError:
+                logger.info("RedisStreamWorker cancelled; exiting cleanly")
+                break

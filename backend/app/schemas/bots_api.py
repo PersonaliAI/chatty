@@ -12,7 +12,18 @@ class BotCreateRequest(BaseModel):
     system_instructions: Optional[str] = None
     selected_model: Optional[str] = None
     primary_color: Optional[str] = None
+    widget_style: Optional[str] = None
     response_language: Optional[str] = None
+    strict_mode: Optional[bool] = None
+    lead_capture_enabled: Optional[bool] = None
+    avatar_url: Optional[str] = None
+    avatar_icon: Optional[str] = Field(None, max_length=120)
+    logo_url: Optional[str] = None
+    teaser_message: Optional[str] = Field(None, max_length=500)
+    conversation_starters: Optional[list[str]] = None
+    custom_css: Optional[str] = Field(None, max_length=20_000)
+    hide_branding: Optional[bool] = None
+    allowed_domains: Optional[list[str]] = None
 
 
 class BotUpdateRequest(BaseModel):
@@ -25,6 +36,14 @@ class BotUpdateRequest(BaseModel):
     response_language: Optional[str] = None
     strict_mode: Optional[bool] = None
     lead_capture_enabled: Optional[bool] = None
+    avatar_url: Optional[str] = None
+    avatar_icon: Optional[str] = Field(None, max_length=120)
+    logo_url: Optional[str] = None
+    teaser_message: Optional[str] = Field(None, max_length=500)
+    conversation_starters: Optional[list[str]] = None
+    custom_css: Optional[str] = Field(None, max_length=20_000)
+    hide_branding: Optional[bool] = None
+    allowed_domains: Optional[list[str]] = None
     max_daily_meetings: Optional[int] = None
     max_weekly_meetings: Optional[int] = None
     google_connected_account_id: Optional[str] = None

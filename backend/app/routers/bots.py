@@ -1552,11 +1552,15 @@ async def dashboard_create_webhook(
             status_code=400,
             detail=f"events must include at least one of: {', '.join(notify.WEBHOOK_EVENTS)}",
         )
-    secret = f"whsec_{secrets.token_hex(24)}"
+    from app.core.crypto import encrypt_secret
+    raw_secret = f"whsec_{secrets.token_hex(24)}"
+    encrypted_secret = encrypt_secret(raw_secret)
     row = await run_db(lambda: supabase.table("chatty_webhooks").insert({
-        "bot_id": bot_id, "url": url, "events": events, "secret": secret, "active": True,
+        "bot_id": bot_id, "url": url, "events": events, "secret": encrypted_secret, "active": True,
     }).execute())
-    return row.data[0] if row.data else {"url": url, "events": events, "secret": secret}
+    result = dict(row.data[0]) if row.data else {"url": url, "events": events}
+    result["secret"] = raw_secret
+    return result
 
 
 @router.delete("/api/bots/{bot_id}/webhooks/{webhook_id}")

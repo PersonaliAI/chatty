@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -48,21 +49,28 @@ class _FakeRequest:
 
 def test_verify_svix_signature_accepts_valid():
     body = b'{"a":1}'
-    svix_id, svix_ts = "msg_1", "1700000000"
+    svix_id, svix_ts = "msg_1", str(int(time.time()))
     sig = _sign(svix_id, svix_ts, body)
     assert webhooks._verify_svix_signature(svix_id, svix_ts, body, sig, SECRET) is True
 
 
+def test_verify_svix_signature_rejects_stale_timestamp():
+    body = b'{"a":1}'
+    svix_id, stale_ts = "msg_stale", str(int(time.time()) - 301)
+    sig = _sign(svix_id, stale_ts, body)
+    assert webhooks._verify_svix_signature(svix_id, stale_ts, body, sig, SECRET) is False
+
+
 def test_verify_svix_signature_rejects_tampered_body():
     body = b'{"a":1}'
-    svix_id, svix_ts = "msg_1", "1700000000"
+    svix_id, svix_ts = "msg_1", str(int(time.time()))
     sig = _sign(svix_id, svix_ts, body)
     assert webhooks._verify_svix_signature(svix_id, svix_ts, b'{"a":2}', sig, SECRET) is False
 
 
 def test_verify_svix_signature_rejects_wrong_secret():
     body = b'{"a":1}'
-    svix_id, svix_ts = "msg_1", "1700000000"
+    svix_id, svix_ts = "msg_1", str(int(time.time()))
     sig = _sign(svix_id, svix_ts, body)
     other_secret = "whsec_" + base64.b64encode(b"a-different-32-byte-secret-000000").decode()
     assert webhooks._verify_svix_signature(svix_id, svix_ts, body, sig, other_secret) is False
@@ -70,19 +78,21 @@ def test_verify_svix_signature_rejects_wrong_secret():
 
 def test_verify_svix_signature_rejects_when_unconfigured():
     body = b'{"a":1}'
-    sig = _sign("msg_1", "1700000000", body)
-    assert webhooks._verify_svix_signature("msg_1", "1700000000", body, sig, "") is False
+    svix_ts = str(int(time.time()))
+    sig = _sign("msg_1", svix_ts, body)
+    assert webhooks._verify_svix_signature("msg_1", svix_ts, body, sig, "") is False
 
 
 def test_verify_svix_signature_rejects_missing_headers():
-    assert webhooks._verify_svix_signature("", "1700000000", b"{}", "v1,abc", SECRET) is False
+    svix_ts = str(int(time.time()))
+    assert webhooks._verify_svix_signature("", svix_ts, b"{}", "v1,abc", SECRET) is False
     assert webhooks._verify_svix_signature("msg_1", "", b"{}", "v1,abc", SECRET) is False
-    assert webhooks._verify_svix_signature("msg_1", "1700000000", b"{}", "", SECRET) is False
+    assert webhooks._verify_svix_signature("msg_1", svix_ts, b"{}", "", SECRET) is False
 
 
 def test_verify_svix_signature_accepts_any_matching_candidate():
     body = b'{"a":1}'
-    svix_id, svix_ts = "msg_1", "1700000000"
+    svix_id, svix_ts = "msg_1", str(int(time.time()))
     real_sig = _sign(svix_id, svix_ts, body)
     header = f"v1,bogus {real_sig}"  # simulates a rotation with an old+new candidate
     assert webhooks._verify_svix_signature(svix_id, svix_ts, body, header, SECRET) is True
@@ -95,7 +105,7 @@ def test_verify_svix_signature_accepts_any_matching_candidate():
 
 def _inbound_request(data: dict, secret: str = SECRET) -> _FakeRequest:
     body = json.dumps({"data": data}).encode()
-    svix_id, svix_ts = "msg_1", "1700000000"
+    svix_id, svix_ts = "msg_1", str(int(time.time()))
     sig = _sign(svix_id, svix_ts, body, secret)
     return _FakeRequest(body, {"svix-id": svix_id, "svix-timestamp": svix_ts, "svix-signature": sig})
 
@@ -332,12 +342,18 @@ def _polar_sign(wh_id: str, wh_ts: str, body: bytes, secret: str) -> str:
 def test_verify_polar_signature_standard_webhooks():
     secret = "polar_whs_test_secret_key_12345"
     body = b'{"type":"subscription.created","data":{"id":"sub_polar_1"}}'
-    wh_id, wh_ts = "msg_polar_1", "1700000000"
+    wh_id, wh_ts = "msg_polar_1", str(int(time.time()))
     sig = _polar_sign(wh_id, wh_ts, body, secret)
     headers = {"webhook-id": wh_id, "webhook-timestamp": wh_ts, "webhook-signature": sig}
     assert webhooks._verify_polar_signature(headers, body, secret) is True
     assert webhooks._verify_polar_signature(headers, b'{"tampered":true}', secret) is False
     assert webhooks._verify_polar_signature(headers, body, "wrong_secret") is False
+
+    # Stale timestamp (> 300s old) must be rejected even with a valid HMAC signature
+    stale_ts = str(int(time.time()) - 301)
+    stale_sig = _polar_sign(wh_id, stale_ts, body, secret)
+    stale_headers = {"webhook-id": wh_id, "webhook-timestamp": stale_ts, "webhook-signature": stale_sig}
+    assert webhooks._verify_polar_signature(stale_headers, body, secret) is False
 
 
 def test_webhook_polar_subscription_created_syncs_user_and_subscription(monkeypatch):
@@ -389,7 +405,7 @@ def test_webhook_polar_subscription_created_syncs_user_and_subscription(monkeypa
         },
     }
     raw_body = json.dumps(payload).encode("utf-8")
-    wh_id, wh_ts = "wh_evt_100", "1700000100"
+    wh_id, wh_ts = "wh_evt_100", str(int(time.time()))
     sig = _polar_sign(wh_id, wh_ts, raw_body, secret)
     req = _FakeRequest(raw_body, {"webhook-id": wh_id, "webhook-timestamp": wh_ts, "webhook-signature": sig})
 
@@ -439,7 +455,7 @@ def test_webhook_polar_subscription_canceled_updates_status(monkeypatch):
         },
     }
     raw_body = json.dumps(payload).encode("utf-8")
-    wh_id, wh_ts = "wh_evt_101", "1700000200"
+    wh_id, wh_ts = "wh_evt_101", str(int(time.time()))
     sig = _polar_sign(wh_id, wh_ts, raw_body, secret)
     req = _FakeRequest(raw_body, {"webhook-id": wh_id, "webhook-timestamp": wh_ts, "webhook-signature": sig})
 

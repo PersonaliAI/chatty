@@ -1,0 +1,282 @@
+# Default values for Chatty Enterprise Helm Chart.
+# All sensitive credentials should be supplied via `secrets.existingSecret`
+# (e.g., External Secrets Operator, HashiCorp Vault, or Sealed Secrets) in production.
+
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  imagePullSecrets: []
+  deploymentProfile: managed_supabase
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+# Non-secret runtime configuration mounted into pods via ConfigMap
+config:
+  DEPLOYMENT_PROFILE: managed_supabase
+  CHATTY_ENFORCE_AI_QUOTAS: "true"
+  SUPABASE_URL: "https://your-project.supabase.co"
+  SUPABASE_DB_HOST: ""
+  SUPABASE_DB_PORT: "5432"
+  SUPABASE_DB_NAME: "postgres"
+  SUPABASE_DB_USER: "postgres"
+  FRONTEND_URL: "https://chatty.example.com"
+  CHATTY_FRONTEND_URL: "https://chatty.example.com"
+  CHATTY_BACKEND_URL: "https://api.chatty.example.com"
+  ALLOWED_ORIGINS: "https://chatty.example.com"
+  GEMMA_MODEL: "gemini-2.5-flash"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  CHATTY_RETENTION_DAYS: "90"
+  EMAIL_PROVIDER_PREFERRED: "resend"
+  POLAR_ENVIRONMENT: "live"
+  CHATTY_WEBHOOK_STREAM: "chatty:webhooks"
+  LIVEKIT_URL: ""
+  LIVEKIT_AGENT_NAME: "chatty-voice-agent"
+  NEXT_PUBLIC_DEPLOYMENT_PROFILE: "managed_supabase"
+  NEXT_PUBLIC_SUPABASE_URL: "https://your-project.supabase.co"
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ""
+  NEXT_PUBLIC_BACKEND_URL: "https://api.chatty.example.com"
+  NEXT_PUBLIC_POLAR_PORTAL_URL: ""
+
+# Sensitive environment variables. For production, set `existingSecret` to a
+# pre-provisioned Kubernetes Secret managed outside Helm state.
+secrets:
+  existingSecret: ""
+  create: true
+  data:
+    SUPABASE_SECRET_KEY: ""
+    SUPABASE_DB_PASSWORD: ""
+    FUNCTION_SECRET: ""
+    BYOK_ENCRYPTION_KEY: ""
+    BYOK_ENCRYPTION_PREVIOUS_KEYS: ""
+    GEMINI_API_KEY: ""
+    METRICS_TOKEN: ""
+    CHATTY_JOB_QUEUE_URL: ""
+    POLAR_ACCESS_TOKEN: ""
+    POLAR_WEBHOOK_SECRET: ""
+    RESEND_API_KEY: ""
+    LIVEKIT_API_KEY: ""
+    LIVEKIT_API_SECRET: ""
+
+api:
+  replicaCount: 2
+  image:
+    repository: ghcr.io/personaliai/chatty-api
+    pullPolicy: IfNotPresent
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8000
+    targetPort: 8080
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  podAnnotations: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  probes:
+    startup:
+      path: /health
+      initialDelaySeconds: 5
+      periodSeconds: 5
+      failureThreshold: 24
+    liveness:
+      path: /health
+      initialDelaySeconds: 15
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+frontend:
+  replicaCount: 2
+  image:
+    repository: ghcr.io/personaliai/chatty-frontend
+    pullPolicy: IfNotPresent
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 3000
+    targetPort: 3000
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  podAnnotations: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop:
+        - ALL
+  probes:
+    liveness:
+      path: /
+      initialDelaySeconds: 15
+      periodSeconds: 20
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Opt-in durable background automation workers (requires CHATTY_JOB_QUEUE_URL / Redis)
+worker:
+  enabled: false
+  webhookWorker:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  campaignScheduler:
+    enabled: true
+    # Keep at 1 replica unless using Redis distributed lease coordination
+    replicaCount: 1
+    intervalSeconds: "30"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  eventLogWorker:
+    enabled: true
+    replicaCount: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Opt-in LiveKit WebRTC real-time voice agent worker
+voiceWorker:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: ghcr.io/personaliai/chatty-voice-worker
+    pullPolicy: IfNotPresent
+    tag: ""
+  port: 8080
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  podAnnotations: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+pdb:
+  enabled: true
+  api:
+    minAvailable: 1
+  frontend:
+    minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  ingressNamespaceSelector: {}
+  monitoringNamespaceSelector: {}
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  apiHost: api.chatty.example.com
+  frontendHost: chatty.example.com
+  tls: []
+  #  - secretName: chatty-tls
+  #    hosts:
+  #      - chatty.example.com
+  #      - api.chatty.example.com
+
+serviceMonitor:
+  enabled: false
+  namespace: ""
+  interval: 30s
+  scrapeTimeout: 10s
+  path: /metrics
+  labels: {}
+  # Set when METRICS_TOKEN is configured on chatty-api
+  bearerTokenSecret:
+    name: ""
+    key: METRICS_TOKEN

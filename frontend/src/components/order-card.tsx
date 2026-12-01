@@ -10,6 +10,7 @@ import {
   Clock,
   RotateCcw,
 } from "lucide-react";
+import { getSafeHref } from "@/lib/safe-url";
 
 export interface OrderTrackingItem {
   carrier?: string;
@@ -159,7 +160,9 @@ export function OrderCard({ order, primaryColor = "#f97316" }: OrderCardProps) {
               <Truck className="size-3" /> Shipment Tracking
             </span>
             <div className="space-y-1.5">
-              {order.tracking.map((tr, tIdx) => (
+              {order.tracking.map((tr, tIdx) => {
+                const safeTrackingUrl = getSafeHref(tr.tracking_url);
+                return (
                 <div
                   key={tIdx}
                   className="p-2 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/70 flex items-center justify-between gap-2"
@@ -174,9 +177,9 @@ export function OrderCard({ order, primaryColor = "#f97316" }: OrderCardProps) {
                       </div>
                     )}
                   </div>
-                  {tr.tracking_url && (
+                  {safeTrackingUrl && (
                     <a
-                      href={tr.tracking_url}
+                      href={safeTrackingUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold text-white shrink-0 shadow-2xs transition-opacity hover:opacity-90"
@@ -187,7 +190,8 @@ export function OrderCard({ order, primaryColor = "#f97316" }: OrderCardProps) {
                     </a>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

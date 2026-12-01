@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
+
 # --- Builder stage: compiles native extensions (psycopg2, cryptography, livekit) ---
 FROM python:3.11-slim AS builder
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
@@ -22,36 +23,44 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir --prefix=/install -r requirements.txt && \
     pip install --no-cache-dir --prefix=/install -r voice_agent_cli/requirements-deploy.txt
 
-# --- Runtime stage ---
-FROM python:3.11-slim
+# --- Runtime stage: minimal runtime libraries, non-root user ---
+FROM python:3.11-slim AS runtime
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+LABEL org.opencontainers.image.title="chatty-voice-worker" \
+      org.opencontainers.image.description="Chatty LiveKit WebRTC real-time voice agent worker" \
+      org.opencontainers.image.source="https://github.com/PersonaliAI/chatty" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/appuser \
+    PORT=8080 \
+    PYTHONPATH=/app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     libglib2.0-0 \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /bin/bash appuser
+    && groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --create-home --home-dir /home/appuser --shell /usr/sbin/nologin appuser \
+    && mkdir -p /home/appuser/.cache \
+    && chown -R appuser:appuser /home/appuser
 
 WORKDIR /app
 
 COPY --from=builder /install /usr/local
-COPY . /app/
-
-RUN mkdir -p /home/appuser/.cache && \
-    chown -R appuser:appuser /home/appuser /app
+COPY --chown=appuser:appuser . /app/
 
 USER appuser
-ENV HOME=/home/appuser
-ENV PORT=8080
-ENV PYTHONPATH=/app
 
 # Pre-fetch model files (Silero VAD, turn detector, etc.) into /home/appuser/.cache
 RUN python -m livekit.agents download-files
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import os, urllib.request; port = os.environ.get('PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=3)"
 
 ENTRYPOINT ["python", "-m", "voice_agent_cli"]
 CMD ["start"]

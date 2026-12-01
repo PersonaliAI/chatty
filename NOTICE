@@ -1,0 +1,22 @@
+Chatty by PersonaliAI
+Copyright (c) 2026 PersonaliAI
+
+This product includes software developed by PersonaliAI (https://personaliai.com)
+and open-source contributors, licensed under the MIT License (see LICENSE).
+
+Component Licensing Boundaries:
+1. Chatty Core Platform (backend/, frontend/, frontend/packages/chatty-react/,
+   deploy/, docs/): Licensed under the MIT License.
+2. Official WordPress Plugin Submodule
+   (integrations/wordpress/chatty-wordpress-plugin/): Independently distributed
+   under the GNU General Public License v2.0 or later (GPL-2.0-or-later) to
+   comply with WordPress.org plugin requirements. It communicates with Chatty
+   solely over public HTTP/widget interfaces and is not linked into the MIT
+   core platform.
+3. Optional LiveKit Voice Worker Runtime (backend/Dockerfile.voice-worker):
+   Uses the Apache-2.0 LiveKit Agents SDK and optionally downloads turn-detector
+   and VAD model assets governed by their respective upstream model licenses
+   (see THIRD_PARTY_LICENSES.md).
+
+For a complete inventory of third-party software components, license classes,
+and compliance notes, see THIRD_PARTY_LICENSES.md.

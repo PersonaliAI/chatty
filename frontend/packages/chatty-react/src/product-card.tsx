@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { ExternalLink, ShoppingBag, CheckCircle2, XCircle, Tag } from "lucide-react";
+import { getSafeHref } from "./safe-url";
 
 export interface ProductCardData {
   id?: string;
@@ -27,7 +28,8 @@ export function ProductCard({
   onSelect,
 }: ProductCardProps) {
   const [imageError, setImageError] = useState(false);
-  const imageUrl = product.image_url || product.thumbnail_url;
+  const imageUrl = getSafeHref(product.image_url) || getSafeHref(product.thumbnail_url);
+  const productUrl = getSafeHref(product.url);
   const inStock = product.in_stock !== false;
 
   const formattedPrice = React.useMemo(() => {
@@ -107,9 +109,9 @@ export function ProductCard({
 
         {/* Action Buttons */}
         <div className="pt-1 flex items-center gap-2">
-          {product.url && (
+          {productUrl && (
             <a
-              href={product.url}
+              href={productUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="flex-1 inline-flex items-center justify-center gap-1.5 text-xs font-semibold py-2 px-3 rounded-xl text-white shadow-sm transition-opacity hover:opacity-90 active:scale-[0.98]"

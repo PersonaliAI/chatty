@@ -23,8 +23,8 @@ def test_legacy_readyz_matches_dependency_aware_ready_probe():
     client = TestClient(main.app)
     ready = client.get("/ready")
     legacy = client.get("/readyz")
-    assert ready.status_code == 200
-    assert legacy.status_code == 200
+    assert ready.status_code in (200, 503)
+    assert legacy.status_code == ready.status_code
     assert legacy.json()["status"] == ready.json()["status"]
     assert legacy.json()["service"] == ready.json()["service"]
 
@@ -43,14 +43,16 @@ def test_normalize_host():
     assert main._normalize_host("") == ""
 
 
-def test_widget_token_round_trip():
+def test_widget_token_round_trip(monkeypatch):
+    monkeypatch.setenv("FUNCTION_SECRET", "test-function-secret-for-unit-tests-32b")
     token = main._mint_widget_token("bot-1", verified=True)
     assert main._widget_token_verified(token, "bot-1") is True
     # Token is bot-scoped: valid for its own bot only.
     assert main._widget_token_verified(token, "bot-2") is False
 
 
-def test_widget_token_unverified_and_garbage():
+def test_widget_token_unverified_and_garbage(monkeypatch):
+    monkeypatch.setenv("FUNCTION_SECRET", "test-function-secret-for-unit-tests-32b")
     token = main._mint_widget_token("bot-1", verified=False)
     assert main._widget_token_verified(token, "bot-1") is False
     assert main._widget_token_verified(None, "bot-1") is False

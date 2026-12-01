@@ -10,6 +10,8 @@ import logging
 from typing import Any, Optional
 from uuid import UUID
 
+from fastapi import HTTPException
+
 from app.core.clients import supabase
 from app.core.db import run_db
 
@@ -72,11 +74,22 @@ class PipelineService:
         except (ValueError, TypeError):
             bot_uuid = bot_id
 
-        pipeline = (
-            await PipelineService.get_or_create_default_pipeline(bot_uuid)
-            if not pipeline_id
-            else {"id": pipeline_id}
-        )
+        if not pipeline_id:
+            pipeline = await PipelineService.get_or_create_default_pipeline(bot_uuid)
+        else:
+            # Verify the requested pipeline belongs to this bot (prevents cross-tenant board leakage)
+            pipe_res = await run_db(
+                lambda: supabase.table("chatty_pipelines")
+                .select("*")
+                .eq("bot_id", bot_uuid)
+                .order("created_at")
+                .limit(100)
+                .execute()
+            )
+            matched = [p for p in (pipe_res.data or []) if p.get("id") == pipeline_id]
+            if not matched:
+                raise HTTPException(status_code=404, detail="Pipeline not found for this bot")
+            pipeline = matched[0]
         pipe_id = pipeline["id"]
         stages = await PipelineService.list_stages(pipe_id)
 
@@ -150,8 +163,16 @@ class PipelineService:
         new_stage_id: str,
         status: str = "open",
         lost_reason: Optional[str] = None,
+        bot_id: Optional[str] = None,
     ) -> bool:
-        """Move deal to a new Kanban stage, updating status and timestamps."""
+        """Move deal to a new Kanban stage, strictly scoped to ``bot_id``."""
+        if not bot_id:
+            raise ValueError("bot_id is required to move a deal stage")
+        try:
+            bot_uuid = str(UUID(bot_id))
+        except (ValueError, TypeError):
+            bot_uuid = bot_id
+
         updates: dict[str, Any] = {
             "stage_id": new_stage_id,
             "status": status,
@@ -164,6 +185,7 @@ class PipelineService:
             lambda: supabase.table("chatty_deals")
             .update(updates)
             .eq("id", deal_id)
+            .eq("bot_id", bot_uuid)
             .execute()
         )
         return bool(res.data)
@@ -203,7 +225,11 @@ class PipelineService:
             if intent == "ready_to_buy":
                 # Find proposal or won stage
                 proposal_stage = next((s for s in stages if "Proposal" in s["name"] or "Qualified" in s["name"]), stages[-1])
-                await PipelineService.move_deal_stage(deal["id"], proposal_stage["id"])
+                await PipelineService.move_deal_stage(
+                    deal["id"],
+                    proposal_stage["id"],
+                    bot_id=bot_id,
+                )
             return deal
 
         # Create new deal in stage 0 (New Lead) or stage 1 (Qualified)

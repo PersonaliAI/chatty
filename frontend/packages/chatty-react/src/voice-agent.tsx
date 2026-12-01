@@ -70,6 +70,7 @@ export interface VoiceAgentHandle {
   start: () => void;
   stop: () => Promise<void>;
   toggleMicrophone: () => Promise<boolean>;
+  resetSession: () => Promise<void>;
 }
 
 type VoiceTokenResponse = {
@@ -228,6 +229,8 @@ function VoiceSurface({ props, apiRef, sessionId, onReset }: { props: VoiceAgent
     }
   }, [messages, showBooking, visitorTranscript]);
 
+  const resetRef = useRef<() => Promise<void>>(async () => {});
+
   useImperativeHandle(apiRef, () => ({
     start: () => {
       intentionalEndRef.current = false;
@@ -247,6 +250,9 @@ function VoiceSurface({ props, apiRef, sessionId, onReset }: { props: VoiceAgent
     toggleMicrophone: async () => {
       await localParticipant.setMicrophoneEnabled(!localParticipant.isMicrophoneEnabled);
       return localParticipant.isMicrophoneEnabled;
+    },
+    resetSession: async () => {
+      await resetRef.current();
     },
   }), [localParticipant, session]);
 
@@ -388,6 +394,7 @@ function VoiceSurface({ props, apiRef, sessionId, onReset }: { props: VoiceAgent
       await onReset();
     }
   };
+  resetRef.current = reset;
   const label = retrying ? "Reconnecting…" : starting ? "Connecting…" : agentState === "speaking" ? "Speaking…" : agentState === "listening" ? "Listening…" : started ? "Ready when you are" : "Ready to talk";
 
   return (
@@ -420,12 +427,22 @@ function VoiceSurface({ props, apiRef, sessionId, onReset }: { props: VoiceAgent
 /** A standalone LiveKit voice surface for React and Next.js applications. */
 export const VoiceAgent = forwardRef<VoiceAgentHandle, VoiceAgentProps>(function VoiceAgent(props, ref) {
   const backendUrl = props.backendUrl ?? DEFAULT_BACKEND_URL;
-  const initialSessionId = props.sessionId ?? `voice-${props.botId}-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Date.now()}`;
-  const [activeSessionId, setActiveSessionId] = useState(initialSessionId);
+  // Keep initial SSR and client hydration output deterministic by deferring
+  // random session ID generation into useEffect when props.sessionId is omitted.
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => props.sessionId ?? "");
+  const activeSessionIdRef = useRef<string>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
 
   useEffect(() => {
-    if (props.sessionId) setActiveSessionId(props.sessionId);
-  }, [props.sessionId]);
+    if (props.sessionId) {
+      activeSessionIdRef.current = props.sessionId;
+      setActiveSessionId(props.sessionId);
+    } else if (!activeSessionIdRef.current) {
+      const generated = `voice-${props.botId}-${createVoiceRoomNonce()}`;
+      activeSessionIdRef.current = generated;
+      setActiveSessionId(generated);
+    }
+  }, [props.sessionId, props.botId]);
 
   const handleReset = async () => {
     try {
@@ -454,6 +471,18 @@ export const VoiceAgent = forwardRef<VoiceAgentHandle, VoiceAgentProps>(function
   useEffect(() => { if (props.language) setLanguage(props.language); }, [props.language]);
   const surfaceProps = useMemo(() => ({ ...props, language, onLanguageChange: (next: string) => { setLanguage(next); props.onLanguageChange?.(next); } }), [props, language]);
   const tokenSource = useMemo(() => TokenSource.custom(async (): Promise<TokenSourceResponseObject> => {
+    let resolvedSessionId = activeSessionId || activeSessionIdRef.current;
+    if (!resolvedSessionId) {
+      resolvedSessionId = `voice-${props.botId}-${createVoiceRoomNonce()}`;
+      activeSessionIdRef.current = resolvedSessionId;
+      setActiveSessionId(resolvedSessionId);
+    }
+    let visitorTimezone = "UTC";
+    try {
+      visitorTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      visitorTimezone = "UTC";
+    }
     const response = await fetch(`${backendUrl}/api/widget/voice/token`, {
       method: "POST",
       headers: {
@@ -463,12 +492,12 @@ export const VoiceAgent = forwardRef<VoiceAgentHandle, VoiceAgentProps>(function
       },
       body: JSON.stringify({
         bot_id: props.botId,
-        session_id: activeSessionId,
+        session_id: resolvedSessionId,
         // Keep the Chatty conversation stable while forcing every LiveKit
         // connection attempt into a fresh room. This prevents reconnects
         // from inheriting stale participant/thread state.
         room_nonce: createVoiceRoomNonce(),
-        visitor_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        visitor_timezone: visitorTimezone,
         voice_language: language,
       }),
       cache: "no-store",

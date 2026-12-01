@@ -1,9 +1,12 @@
 {
   "name": "@personaliai/react-widget",
-  "version": "0.2.7",
-  "description": "Official React SDK for Chatty AI chatbots - loads the chat assistant in an isolated Shadow DOM container via the script method",
+  "version": "0.3.0",
+  "description": "Official React SDK for Chatty AI chatbots, headless streaming chat, and real-time voice agents",
   "license": "MIT",
   "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,15 +16,25 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
-    "./styles.css": "./dist/index.css"
+    "./chat": {
+      "types": "./dist/chat.d.ts",
+      "import": "./dist/chat.js",
+      "require": "./dist/chat.cjs"
+    },
+    "./voice": {
+      "types": "./dist/voice.d.ts",
+      "import": "./dist/voice.js",
+      "require": "./dist/voice.cjs"
+    },
+    "./cards": {
+      "types": "./dist/cards.d.ts",
+      "import": "./dist/cards.js",
+      "require": "./dist/cards.cjs"
+    },
+    "./styles.css": "./dist/styles.css"
   },
   "files": [
-    "dist/index.js",
-    "dist/index.cjs",
-    "dist/index.css",
-    "dist/index.d.ts",
-    "dist/index.js.map",
-    "dist/index.cjs.map",
+    "dist",
     "README.md",
     "LICENSE"
   ],
@@ -32,17 +45,19 @@
     "react",
     "nextjs",
     "ai",
+    "voice-agent",
     "customer-support"
   ],
   "homepage": "https://chatty.personaliai.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/PersonaliAI/chatty.git",
-    "directory": "packages/chatty-react"
+    "directory": "frontend/packages/chatty-react"
   },
   "scripts": {
     "build": "tsup",
-    "dev": "tsup --watch"
+    "dev": "tsup --watch",
+    "test": "node --test scripts/test-sdk.mjs"
   },
   "peerDependencies": {
     "@livekit/components-react": "^2.9.24",
@@ -51,17 +66,28 @@
     "react": ">=18",
     "react-dom": ">=18"
   },
+  "peerDependenciesMeta": {
+    "@livekit/components-react": {
+      "optional": true
+    },
+    "@livekit/components-styles": {
+      "optional": true
+    },
+    "livekit-client": {
+      "optional": true
+    }
+  },
   "dependencies": {},
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.3",
     "@livekit/components-react": "^2.9.24",
     "@livekit/components-styles": "^1.2.0",
-    "livekit-client": "^2.22.3",
+    "@tailwindcss/postcss": "^4.3.3",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "emoji-picker-react": "^4.19.1",
     "framer-motion": "^12.38.0",
     "katex": "0.19.0",
+    "livekit-client": "2.22.3",
     "lucide-react": "^1.14.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",

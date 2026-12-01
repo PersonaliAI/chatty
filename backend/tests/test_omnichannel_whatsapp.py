@@ -623,11 +623,20 @@ def test_widget_reschedule_dispatches_whatsapp_notice(monkeypatch):
         mock_dispatch.return_value = True
 
         from datetime import datetime, timezone, timedelta
+        import time
+        from app.services.whatsapp_service import generate_whatsapp_booking_signature, get_bot_whatsapp_secret
         now = datetime.now(timezone.utc)
         days_ahead = (1 - now.weekday()) % 7 or 7
         target_day = (now + timedelta(days=days_ahead)).date()
         future_start = f"{target_day}T14:00:00Z"
         future_end = f"{target_day}T14:30:00Z"
+        ts = str(int(time.time()))
+        sig = generate_whatsapp_booking_signature(
+            bot_id="bot_resched_wa",
+            phone="15554443322",
+            timestamp=ts,
+            secret=get_bot_whatsapp_secret(bot),
+        )
 
         req = WidgetBookingRescheduleRequest(
             bot_id="bot_resched_wa",
@@ -637,6 +646,8 @@ def test_widget_reschedule_dispatches_whatsapp_notice(monkeypatch):
             new_start_time=future_start,
             new_end_time=future_end,
             visitor_timezone="UTC",
+            t=ts,
+            sig=sig,
         )
 
         resp = asyncio.run(widget.widget_booking_reschedule(req))
@@ -702,12 +713,24 @@ def test_widget_cancel_dispatches_whatsapp_notice(monkeypatch):
         mock_cancel_core.return_value = {"id": "meeting_uuid_456"}
         mock_dispatch.return_value = True
 
+        import time
+        from app.services.whatsapp_service import generate_whatsapp_booking_signature, get_bot_whatsapp_secret
+        ts = str(int(time.time()))
+        sig = generate_whatsapp_booking_signature(
+            bot_id="bot_cancel_wa",
+            phone="15554443322",
+            timestamp=ts,
+            secret=get_bot_whatsapp_secret(bot),
+        )
+
         req = WidgetBookingCancelRequest(
             bot_id="bot_cancel_wa",
             session_id="wa:15554443322",
             meeting_id="meeting_uuid_456",
             attendee_email="taylor@example.com",
             reason="Rescheduled via phone call",
+            t=ts,
+            sig=sig,
         )
 
         resp = asyncio.run(widget.widget_booking_cancel(req))

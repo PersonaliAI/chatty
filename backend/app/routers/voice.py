@@ -15,10 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 logger = logging.getLogger("chatty.voice")
 
-VOICE_WORKER_URL = os.getenv(
-    "VOICE_WORKER_URL",
-    "https://chatty-voice-worker-649600841713.us-central1.run.app",
-).rstrip("/")
+VOICE_WORKER_URL = os.getenv("VOICE_WORKER_URL", "").strip().rstrip("/")
 
 
 async def _warmup_voice_worker() -> None:
@@ -33,10 +30,11 @@ async def _warmup_voice_worker() -> None:
     except Exception as exc:
         logger.info("Voice worker warmup note: %s", exc)
 
+from app.core import security as _sec
 from app.core.clients import supabase
 from app.core.crypto import encrypt_secret
 from app.core.db import run_db
-from app.core.deps import require_user
+from app.core.deps import get_user_by_auth_id, require_user, verify_supabase_jwt
 from app.core.permissions import verify_bot_permission
 from app.schemas.voice import VoiceConfigUpdate, VoiceTokenRequest, VoiceResetRequest
 from app.services.contact_identity import guard_widget_session
@@ -351,6 +349,7 @@ async def create_widget_voice_token(body: VoiceTokenRequest, request: Request):
 @router.post("/api/widget/voice/keepalive")
 async def widget_voice_keepalive(request: Request):
     """Periodic ping from connected voice widget to keep Cloud Run instance active."""
+    await _sec.check_ip_rate(request, limit=30, window=60)
     await guard_widget_session(request)
     if VOICE_WORKER_URL:
         try:
@@ -364,7 +363,30 @@ async def widget_voice_keepalive(request: Request):
 
 @router.post("/api/widget/voice/reset")
 async def reset_widget_voice_session(body: VoiceResetRequest, request: Request):
-    await guard_widget_session(request)
+    """Reset a voice conversation session.
+
+    Requires either a credentialed ``ci-`` visitor session verified by
+    ``guard_widget_session`` or an authenticated dashboard operator with
+    ``inbox`` permission on ``body.bot_id``. Rejects unauthenticated non-``ci-``
+    sessions with 403 so arbitrary conversation history cannot be wiped.
+    """
+    is_operator = False
+    auth_header = request.headers.get("authorization")
+    if auth_header and auth_header.lower().startswith("bearer "):
+        claims = verify_supabase_jwt(auth_header)
+        if claims.get("sub"):
+            user = get_user_by_auth_id(claims["sub"], email=claims.get("email"))
+            await verify_bot_permission(body.bot_id, user, "inbox")
+            is_operator = True
+
+    if not is_operator:
+        if not isinstance(body.session_id, str) or not body.session_id.startswith("ci-"):
+            raise HTTPException(
+                status_code=403,
+                detail="Voice session reset requires a credentialed visitor session (ci-*)",
+            )
+        await guard_widget_session(request)
+
     await run_db(
         lambda: supabase.table("chatty_conversations")
         .delete()

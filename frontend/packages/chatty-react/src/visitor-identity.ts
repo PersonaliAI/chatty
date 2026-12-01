@@ -3,6 +3,42 @@
 import { useEffect, useMemo, useState } from "react";
 
 export interface VisitorIdentity { visitor_token: string; session_id: string; expires_at: string }
+
+/**
+ * Combines multiple AbortSignals with a polyfill fallback for browsers where
+ * `AbortSignal.any` is unavailable (Safari < 17.4, Firefox < 124).
+ */
+function combineAbortSignals(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+    return AbortSignal.any(signals);
+  }
+  const controller = new AbortController();
+  const onAbort = (event: Event) => {
+    const target = event.target as AbortSignal | null;
+    if (!controller.signal.aborted) {
+      controller.abort(target?.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return controller.signal;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return controller.signal;
+}
+
+function throwIfSignalAborted(signal: AbortSignal): void {
+  if (typeof signal.throwIfAborted === "function") {
+    signal.throwIfAborted();
+    return;
+  }
+  if (signal.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+}
+
 export class VisitorIdentityClient {
   value: VisitorIdentity | null = null;
   private controller = new AbortController();
@@ -127,9 +163,9 @@ export class VisitorIdentityClient {
     const isBackend = url.origin === new URL(this.backend).origin;
     if (isBackend) headers.set("X-Chatty-Visitor", this.value.visitor_token);
     else headers.delete("X-Chatty-Visitor");
-    const signal = init?.signal ? AbortSignal.any([init.signal, this.controller.signal]) : this.controller.signal;
+    const signal = init?.signal ? combineAbortSignals([init.signal, this.controller.signal]) : this.controller.signal;
     const response = await globalThis.fetch(input, { ...init, headers, credentials: isBackend ? "include" : init?.credentials, signal, ...(isBackend ? { redirect: "error" as const, cache: "no-store" as const } : {}) });
-    signal.throwIfAborted();
+    throwIfSignalAborted(signal);
     return response;
   };
 }
@@ -151,9 +187,14 @@ export function useVisitorIdentity(botId: string, backend: string) {
     setError(false);
     let alive = true;
     void client.initialize().catch(() => { if (alive) setError(true); });
+    const sessionKey = `chatty_session_${botId}`;
+    const legacyKey = `chatty_identity_${botId}`;
     const storage = (event: StorageEvent) => {
-      if (event.key === `chatty_identity_${botId}` && event.newValue !== event.oldValue) {
-        // Another tab changed users/logout. Unmount immediately, then revalidate.
+      if (
+        (event.key === null || event.key === sessionKey || event.key === legacyKey) &&
+        event.newValue !== event.oldValue
+      ) {
+        // Another tab changed users/logged out. Unmount immediately, then revalidate.
         client.invalidate();
         if (alive) setError(true);
       }
@@ -161,7 +202,14 @@ export function useVisitorIdentity(botId: string, backend: string) {
     window.addEventListener("storage", storage);
     const message = (event: MessageEvent) => {
       if (window.parent === window || event.source !== window.parent || !document.referrer) return;
-      if (event.origin !== new URL(document.referrer).origin || event.data?.bot_id !== botId) return;
+      let referrerOrigin = "";
+      try {
+        referrerOrigin = new URL(document.referrer).origin;
+      } catch {
+        return;
+      }
+      if (!referrerOrigin || referrerOrigin === "null") return;
+      if (event.origin !== referrerOrigin || event.data?.bot_id !== botId) return;
       if (event.data?.type === "chatty:identify") void client.identify(event.data.token).catch(() => { if (alive) setError(true); });
       if (event.data?.type === "chatty:logout") void client.logout().catch(() => { if (alive) setError(true); });
     };

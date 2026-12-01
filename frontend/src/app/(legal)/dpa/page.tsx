@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default function DPAPage() {
   return (
     <>
-      <PageTitle updated="October 22, 2026">Data Processing Addendum (DPA)</PageTitle>
+      <PageTitle updated="November 29, 2026">Data Processing Addendum (DPA)</PageTitle>
 
       <P>
         This Data Processing Addendum (&ldquo;<strong>DPA</strong>&rdquo;) supplements the Terms of Service
@@ -23,9 +23,9 @@ export default function DPAPage() {
       <H2>1. Roles and Scope of Processing</H2>
       <P>
         1.1 <strong>Roles of the Parties:</strong> You acknowledge and agree that with respect to end-user Personal Data
-        collected or processed through your chatbots, web widgets, and integrated omnichannel messaging channels
-        (WhatsApp, Instagram, Telegram, SMS, and Email), you are the <strong>Data Controller</strong> and PersonaliAI
-        is the <strong>Data Processor</strong>.
+        collected or processed through your chatbots, web widgets, voice sessions, and integrated omnichannel messaging
+        channels (WhatsApp, Facebook Messenger, Instagram Direct, TikTok Business Messaging, Telegram, Twilio SMS, Slack,
+        and Email), you are the <strong>Data Controller</strong> and PersonaliAI is the <strong>Data Processor</strong>.
       </P>
       <P>
         1.2 <strong>Scope and Subject Matter:</strong> The Processor shall process Personal Data solely on behalf of and
@@ -34,7 +34,7 @@ export default function DPAPage() {
       </P>
       <P>
         1.3 <strong>Categories of Data:</strong> Contact information (name, email address, phone number), chat transcripts,
-        support inquiries, meeting booking records, and conversational metadata submitted by end users.
+        voice call transcripts, support inquiries, meeting booking records, and conversational metadata submitted by end users.
       </P>
       <P>
         1.4 <strong>Categories of Data Subjects:</strong> Website visitors, customers, and prospects who communicate with
@@ -51,11 +51,30 @@ export default function DPAPage() {
         technical and organizational security measures, including:
       </P>
       <UL>
-        <li><strong>Cryptographic Isolation:</strong> Symmetric authenticated encryption (Fernet / AES-256) for stored secrets, BYOK API keys, and OAuth tokens.</li>
-        <li><strong>Encryption in Transit:</strong> Mandatory TLS 1.3 encryption across all public APIs, widgets, and webhook delivery pipelines.</li>
-        <li><strong>Multi-Tenant Row-Level Security:</strong> Strict PostgreSQL database Row-Level Security (RLS) isolating each Controller&rsquo;s workspace data.</li>
-        <li><strong>Automated Data Loss Prevention (DLP):</strong> Inbound PII redaction of credit cards (Luhn algorithm), Social Security numbers, and bank account details (ISO 7064 IBAN MOD 97).</li>
-        <li><strong>HMAC Webhook Verification:</strong> Cryptographic verification of all incoming omnichannel webhooks (Meta Graph API, Twilio, Telegram).</li>
+        <li>
+          <strong>Cryptographic Isolation &amp; Key Rotation:</strong> All newly stored secrets, BYOK LLM API keys, OAuth
+          tokens, and omnichannel credentials are encrypted at rest with authenticated <strong>AES-256-GCM</strong> (versioned{" "}
+          <code>v2:</code> envelope with unique 96-bit CSPRNG nonces), with transparent backward-compatible decryption for
+          legacy <strong>Fernet</strong> (<code>gAAAA</code>) envelopes and zero-downtime key rotation via{" "}
+          <code>BYOK_ENCRYPTION_PREVIOUS_KEYS</code>. Decryption fails closed on missing keys or tampered ciphertexts.
+        </li>
+        <li>
+          <strong>Encryption in Transit:</strong> Mandatory TLS 1.3 encryption across all public APIs, web widgets, WebRTC
+          media transports, and webhook delivery pipelines.
+        </li>
+        <li>
+          <strong>Multi-Tenant Row-Level Security:</strong> Strict PostgreSQL database Row-Level Security (RLS) isolating
+          each Controller&rsquo;s workspace data.
+        </li>
+        <li>
+          <strong>Automated Data Loss Prevention (DLP):</strong> Inbound PII redaction of credit cards (Luhn algorithm),
+          Social Security numbers, exposed API/Bearer tokens, and bank account details (ISO 7064 IBAN MOD 97).
+        </li>
+        <li>
+          <strong>Cryptographic Webhook Verification &amp; SSRF Pinning:</strong> Constant-time HMAC / Standard Webhooks
+          signature verification across inbound and outbound channels (Polar.sh, Meta Graph API, TikTok, Twilio, Telegram,
+          Slack, WooCommerce) paired with anti-SSRF DNS-pinning on all outbound HTTP requests.
+        </li>
       </UL>
 
       <H2>3. Sub-processors (Article 28(2) &amp; 28(4))</H2>
@@ -70,8 +89,8 @@ export default function DPAPage() {
       </P>
       <P>
         3.3 <strong>Zero AI Foundation Training Guarantee:</strong> Chatty contracts with LLM inference providers
-        (Google Vertex AI, OpenAI) under enterprise terms ensuring customer chat data and uploaded business documents
-        are <strong>never</strong> used to train or retrain generalized or foundational AI models.
+        (Google Vertex AI, OpenAI, Anthropic) under enterprise API terms ensuring customer chat data and uploaded business
+        documents are <strong>never</strong> used to train or retrain generalized or foundational AI models.
       </P>
 
       <H2>4. Assistance with Data Subject Rights (Articles 12–23)</H2>
@@ -81,8 +100,8 @@ export default function DPAPage() {
         obligation to respond to requests for exercising the data subject&rsquo;s rights under Chapter III of the GDPR:
       </P>
       <UL>
-        <li><strong>Right to Erasure (&ldquo;Right to be Forgotten&rdquo;):</strong> The Controller can trigger instant, cascading erasure of contact and conversation data via the dashboard or API endpoint (<code>DELETE /api/admin/inbox/contacts/&#123;id&#125;</code>).</li>
-        <li><strong>Right of Access &amp; Portability:</strong> Controllers can export complete contact and lead records in standard JSON/CSV format.</li>
+        <li><strong>Right to Erasure (&ldquo;Right to be Forgotten&rdquo;):</strong> The Controller can trigger instant, cascading erasure of contact and conversation data via the dashboard or API endpoint (<code>DELETE /api/admin/inbox/contacts/&#123;id&#125;</code>), or full account erasure via <code>POST /api/account/gdpr/delete</code>.</li>
+        <li><strong>Right of Access &amp; Portability:</strong> Controllers can export complete account, bot, contact, and lead records in standard JSON/CSV format (<code>GET /api/admin/gdpr/export</code> and <code>GET /api/account/gdpr/export</code>).</li>
         <li><strong>Visitor Self-Service Erasure:</strong> Website visitors can independently erase their session credentials and local conversational storage directly within the chat widget.</li>
       </UL>
 

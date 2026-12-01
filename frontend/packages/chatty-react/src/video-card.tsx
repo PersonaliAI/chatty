@@ -1,7 +1,8 @@
 ﻿"use client";
 
 import React, { useState, useRef } from "react";
-import { Play, Pause, ExternalLink, Video as VideoIcon } from "lucide-react";
+import { Play, Video as VideoIcon } from "lucide-react";
+import { getSafeHref } from "./safe-url";
 
 export interface VideoClipData {
   title?: string;
@@ -41,7 +42,18 @@ export function VideoCard({ clip, primaryColor = "#f97316" }: VideoCardProps) {
     }
   };
 
-  const isDirectVideo = clip.video_url.endsWith(".mp4") || clip.video_url.endsWith(".webm");
+  const safeVideoUrl = getSafeHref(clip.video_url);
+  const safeThumbnailUrl = getSafeHref(clip.thumbnail_url);
+  if (!safeVideoUrl) return null;
+
+  const isDirectVideo = (() => {
+    try {
+      const p = new URL(safeVideoUrl).pathname.toLowerCase();
+      return p.endsWith(".mp4") || p.endsWith(".webm");
+    } catch {
+      return false;
+    }
+  })();
   const timeLabel = formatTimestamp(clip.timestamp);
 
   return (
@@ -51,8 +63,8 @@ export function VideoCard({ clip, primaryColor = "#f97316" }: VideoCardProps) {
           <>
             <video
               ref={videoRef}
-              src={clip.video_url}
-              poster={clip.thumbnail_url}
+              src={safeVideoUrl}
+              poster={safeThumbnailUrl || undefined}
               playsInline
               controls={isPlaying}
               onPlay={() => setIsPlaying(true)}
@@ -77,15 +89,15 @@ export function VideoCard({ clip, primaryColor = "#f97316" }: VideoCardProps) {
           </>
         ) : (
           <a
-            href={clip.video_url}
+            href={safeVideoUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="relative block w-full h-full"
           >
-            {clip.thumbnail_url ? (
+            {safeThumbnailUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={clip.thumbnail_url}
+                src={safeThumbnailUrl}
                 alt={clip.title || "Video thumbnail"}
                 className="w-full h-full object-cover"
               />

@@ -113,9 +113,100 @@ function decodeHtmlEntities(text: string): string {
   });
 }
 
-function isSafeUrlValue(raw: string): boolean {
-  const trimmed = raw.replace(/[\u0000-\u0020]+/g, "").trim().toLowerCase();
+const SAFE_CLASS_EXACT = new Set([
+  "prose",
+  "prose-sm",
+  "prose-base",
+  "prose-lg",
+  "prose-neutral",
+  "prose-slate",
+  "prose-invert",
+  "text-left",
+  "text-center",
+  "text-right",
+  "text-justify",
+  "text-xs",
+  "text-sm",
+  "text-base",
+  "text-lg",
+  "text-xl",
+  "text-2xl",
+  "text-3xl",
+  "font-normal",
+  "font-medium",
+  "font-semibold",
+  "font-bold",
+  "font-mono",
+  "font-sans",
+  "font-serif",
+  "italic",
+  "not-italic",
+  "underline",
+  "line-through",
+  "no-underline",
+  "uppercase",
+  "lowercase",
+  "capitalize",
+  "leading-tight",
+  "leading-snug",
+  "leading-normal",
+  "leading-relaxed",
+  "leading-loose",
+  "tracking-tight",
+  "tracking-normal",
+  "tracking-wide",
+  "break-words",
+  "whitespace-pre",
+  "whitespace-pre-wrap",
+  "list-disc",
+  "list-decimal",
+  "list-none",
+  "list-inside",
+  "list-outside",
+  "table-auto",
+  "table-fixed",
+  "border-collapse",
+  "align-top",
+  "align-middle",
+  "align-bottom",
+  "callout",
+  "callout-info",
+  "callout-warning",
+  "callout-tip",
+  "callout-note",
+  "task-list",
+  "task-item",
+  "hljs",
+  "katex",
+]);
+
+const SAFE_CLASS_PATTERNS = [
+  /^language-[a-z0-9_+-]{1,32}$/i,
+  /^hljs-[a-z0-9_-]{1,32}$/i,
+  /^katex-[a-z0-9_-]{1,32}$/i,
+];
+
+export function sanitizeHtmlClassName(raw: string): string {
+  if (!raw) return "";
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  const safe: string[] = [];
+  for (const token of tokens) {
+    // Reject Tailwind variants, arbitrary values ([...]), positioning, z-index, and overlay tokens
+    if (token.includes(":") || token.includes("[") || token.includes("]")) continue;
+    if (SAFE_CLASS_EXACT.has(token) || SAFE_CLASS_PATTERNS.some((re) => re.test(token))) {
+      safe.push(token);
+    }
+  }
+  return safe.join(" ");
+}
+
+export function isSafeUrlValue(raw: string): boolean {
+  const trimmed = raw.replace(/[\u0000-\u0020\u007F]+/g, "").trim().toLowerCase();
   if (!trimmed) return false;
+  // Block protocol-relative URLs (//evil.com) and backslash variants (/\evil.com)
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\")) {
+    return false;
+  }
   if (
     trimmed.startsWith("#") ||
     trimmed.startsWith("/") ||
@@ -145,11 +236,12 @@ function parseAttributes(attrSource: string, tag: string): Record<string, unknow
   while ((match = attrRegex.exec(attrSource)) !== null) {
     const rawName = match[1].toLowerCase();
     const rawVal = decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? "");
-    if (rawName.startsWith("on") || rawName === "style" || rawName === "srcdoc") {
+    if (rawName.startsWith("on") || rawName === "style" || rawName === "srcdoc" || rawName === "id" || rawName === "name") {
       continue;
     }
     if (rawName === "class" || rawName === "classname") {
-      props.className = rawVal;
+      const safeClass = sanitizeHtmlClassName(rawVal);
+      if (safeClass) props.className = safeClass;
     } else if (rawName === "href") {
       if (tag === "a" && isSafeUrlValue(rawVal)) {
         props.href = rawVal;
@@ -160,7 +252,7 @@ function parseAttributes(attrSource: string, tag: string): Record<string, unknow
       if (tag === "img" && isSafeUrlValue(rawVal)) {
         props.src = rawVal;
       }
-    } else if (rawName === "alt" || rawName === "title" || rawName === "id") {
+    } else if (rawName === "alt" || rawName === "title") {
       props[rawName] = rawVal;
     } else if (rawName === "colspan") {
       const n = Number.parseInt(rawVal, 10);

@@ -1,0 +1,25 @@
+Thank you for installing {{ .Chart.Name }} (v{{ .Chart.AppVersion }}).
+
+Your release is named {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+1. Verify API & Frontend pods are Ready:
+   kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+2. Verify API liveness and readiness probes:
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "chatty.fullname" . }}-api 8000:{{ .Values.api.service.port }}
+   curl -fsS http://127.0.0.1:8000/health
+   curl -fsS http://127.0.0.1:8000/readyz
+
+3. Access the Chatty Dashboard:
+{{- if .Values.ingress.enabled }}
+   Frontend: https://{{ .Values.ingress.frontendHost }}
+   API:      https://{{ .Values.ingress.apiHost }}
+{{- else }}
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "chatty.fullname" . }}-frontend 3000:{{ .Values.frontend.service.port }}
+   Open http://127.0.0.1:3000 in your browser.
+{{- end }}
+
+4. Security checklist:
+   - Use `secrets.existingSecret` with External Secrets Operator / Vault in production.
+   - Ensure all SQL migrations in backend/supabase/migrations/ have been applied.
+   - Configure METRICS_TOKEN and enable `serviceMonitor.enabled=true` for Prometheus scraping.

@@ -1,0 +1,25 @@
+# Dependencies & build artifacts
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+
+# Environment & secrets (never bake into image layers)
+.env
+.env*
+!.env.example
+
+# Test outputs & reports
+test-results/
+playwright-report/
+coverage/
+
+# VCS, CI, docs & OS metadata
+.git
+.gitignore
+.github/
+docs/
+.DS_Store
+Thumbs.db

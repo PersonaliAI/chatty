@@ -13,9 +13,11 @@ Docs: https://developers.zoom.us/docs/internal-apps/s2s-oauth/
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
+import weakref
 from typing import Any, Optional
 
 import httpx
@@ -29,6 +31,18 @@ ZOOM_API_BASE = "https://api.zoom.us/v2"
 # minting a fresh one on every meeting-creation call would be wasteful and
 # adds latency to every booking. Refetched whenever expired or on first use.
 _token_cache: dict[str, Any] = {"access_token": None, "expires_at": 0.0}
+# Per-event-loop asyncio.Lock prevents thundering-herd token refreshes without
+# binding a single Lock object permanently to a closed loop across runs.
+_token_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _get_token_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _token_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _token_locks[loop] = lock
+    return lock
 
 
 def zoom_configured() -> bool:
@@ -44,25 +58,31 @@ async def _get_access_token() -> str:
     if _token_cache["access_token"] and now < _token_cache["expires_at"]:
         return _token_cache["access_token"]
 
-    account_id = os.environ["ZOOM_ACCOUNT_ID"]
-    client_id = os.environ["ZOOM_CLIENT_ID"]
-    client_secret = os.environ["ZOOM_CLIENT_SECRET"]
+    async with _get_token_lock():
+        # Double-check after acquiring lock in case a concurrent coroutine just refreshed
+        now = time.time()
+        if _token_cache["access_token"] and now < _token_cache["expires_at"]:
+            return _token_cache["access_token"]
 
-    async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.post(
-            ZOOM_TOKEN_URL,
-            params={"grant_type": "account_credentials", "account_id": account_id},
-            auth=(client_id, client_secret),
-        )
-        r.raise_for_status()
-        data = r.json()
+        account_id = os.environ["ZOOM_ACCOUNT_ID"]
+        client_id = os.environ["ZOOM_CLIENT_ID"]
+        client_secret = os.environ["ZOOM_CLIENT_SECRET"]
 
-    token = data["access_token"]
-    # Refresh 60s early rather than exactly at expiry, so an in-flight
-    # request never gets caught using a token that just went stale.
-    _token_cache["access_token"] = token
-    _token_cache["expires_at"] = now + max(int(data.get("expires_in", 3600)) - 60, 0)
-    return token
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.post(
+                ZOOM_TOKEN_URL,
+                params={"grant_type": "account_credentials", "account_id": account_id},
+                auth=(client_id, client_secret),
+            )
+            r.raise_for_status()
+            data = r.json()
+
+        token = data["access_token"]
+        # Refresh 60s early rather than exactly at expiry, so an in-flight
+        # request never gets caught using a token that just went stale.
+        _token_cache["access_token"] = token
+        _token_cache["expires_at"] = time.time() + max(int(data.get("expires_in", 3600)) - 60, 0)
+        return token
 
 
 async def create_meeting(
@@ -91,8 +111,8 @@ async def create_meeting(
         "timezone": timezone_str,
         "agenda": (agenda or "")[:2000],
         "settings": {
-            "join_before_host": True,
-            "waiting_room": False,
+            "waiting_room": True,
+            "join_before_host": False,
         },
     }
     async with httpx.AsyncClient(timeout=15) as c:

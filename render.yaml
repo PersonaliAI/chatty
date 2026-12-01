@@ -5,6 +5,7 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     healthCheckPath: /readyz
+    autoDeploy: true
     envVars:
       - key: DEPLOYMENT_PROFILE
         value: managed_supabase
@@ -22,9 +23,13 @@ services:
         sync: false
       - key: BYOK_ENCRYPTION_KEY
         sync: false
+      - key: BYOK_ENCRYPTION_PREVIOUS_KEYS
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
         sync: false
       - key: CHATTY_BACKEND_URL
         sync: false
@@ -36,14 +41,18 @@ services:
     runtime: docker
     rootDir: frontend
     dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NEXT_PUBLIC_DEPLOYMENT_PROFILE
+        value: managed_supabase
       - key: NEXT_PUBLIC_SUPABASE_URL
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
         sync: false
       - key: NEXT_PUBLIC_BACKEND_URL
         sync: false
-      - key: NEXT_PUBLIC_LEMON_PORTAL_URL
+      - key: NEXT_PUBLIC_POLAR_PORTAL_URL
         sync: false

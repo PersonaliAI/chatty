@@ -36,13 +36,13 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community maintainers.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported **confidentially** to the Chatty Code of Conduct response team at:
 
-Reports can be submitted through:
-- **Private Vulnerability / Security Reporting:** Submit a report confidentially via GitHub Security Advisories at [GitHub Security Advisories](https://github.com/PersonaliAI/chatty/security/advisories/new)
-- **Repository Issues / Discussions:** Open an issue or discussion tagged with `code-of-conduct` or reach out directly to the core maintainers at [GitHub Issues](https://github.com/PersonaliAI/chatty/issues)
+- **Private Conduct Reporting Email**: [`conduct@personaliai.com`](mailto:conduct@personaliai.com)
 
-All complaints will be reviewed and investigated promptly and fairly. All community leaders are obligated to respect the privacy and security of the reporter of any incident.
+**Do NOT report Code of Conduct incidents via public GitHub Issues, Discussions, or GitHub Security Advisories.** (Security Advisories are reserved strictly for software vulnerabilities; see [SECURITY.md](SECURITY.md).)
+
+All complaints will be reviewed and investigated promptly, thoroughly, and fairly. Reports are handled in strict confidence by designated project leaders, and any leader with a conflict of interest will recuse themselves from the investigation. All community leaders are obligated to respect the privacy and safety of the reporter of any incident, and retaliation against good-faith reporters is strictly prohibited.
 
 ## Enforcement Guidelines
 

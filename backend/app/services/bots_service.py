@@ -99,13 +99,83 @@ async def _write_audit_log(bot_id: str, action: str, details: str, performed_by:
         logger.warning("Failed to write audit log for bot %s action %s", bot_id, action, exc_info=True)
 
 
+def _sanitize_custom_css(raw_css: str) -> str:
+    css = (raw_css or "").strip()
+    if len(css) > 20_000:
+        raise HTTPException(status_code=400, detail="custom_css exceeds 20,000 character limit")
+    if re.search(r"<\s*/\s*style|<\s*script|expression\s*\(|javascript\s*:", css, re.IGNORECASE):
+        raise HTTPException(
+            status_code=400,
+            detail="custom_css contains disallowed script, style-escape, or expression directives",
+        )
+    return re.sub(r"@import\b[^;]*(?:;|$)", "", css, flags=re.IGNORECASE).strip()
+
+
+def _validate_conversation_starters(starters: list[str]) -> list[str]:
+    if not isinstance(starters, list) or len(starters) > 10:
+        raise HTTPException(status_code=400, detail="conversation_starters must be a list of at most 10 prompts")
+    clean: list[str] = []
+    for item in starters:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if len(text) > 200:
+            raise HTTPException(status_code=400, detail="Each conversation_starter must be <= 200 characters")
+        clean.append(text)
+    return clean
+
+
+def _validate_allowed_domains(domains: list[str]) -> list[str]:
+    if not isinstance(domains, list) or len(domains) > 100:
+        raise HTTPException(status_code=400, detail="allowed_domains must be a list of at most 100 domains")
+    domain_re = re.compile(r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$")
+    clean: list[str] = []
+    seen: set[str] = set()
+    for raw in domains:
+        val = str(raw or "").strip().lower()
+        if not val:
+            continue
+        if "://" in val:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(val)
+            val = (parsed.netloc or "").strip().lower()
+        val = val.rstrip("/")
+        if not val or len(val) > 255 or not domain_re.match(val):
+            raise HTTPException(status_code=400, detail=f"Invalid domain in allowed_domains: {raw!r}")
+        if val not in seen:
+            seen.add(val)
+            clean.append(val)
+    return clean
+
+
+def _validate_and_normalize_bot_config_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    out = dict(fields)
+    if "avatar_url" in out and out["avatar_url"] is not None:
+        out["avatar_url"] = _validate_http_url_field(str(out["avatar_url"]), "avatar_url")
+    if "logo_url" in out and out["logo_url"] is not None:
+        out["logo_url"] = _validate_http_url_field(str(out["logo_url"]), "logo_url")
+    if "avatar_icon" in out and out["avatar_icon"] is not None:
+        out["avatar_icon"] = str(out["avatar_icon"]).strip()[:120]
+    if "teaser_message" in out and out["teaser_message"] is not None:
+        out["teaser_message"] = str(out["teaser_message"]).strip()[:500]
+    if "conversation_starters" in out and out["conversation_starters"] is not None:
+        out["conversation_starters"] = _validate_conversation_starters(out["conversation_starters"])
+    if "custom_css" in out and out["custom_css"] is not None:
+        out["custom_css"] = _sanitize_custom_css(str(out["custom_css"]))
+    if "hide_branding" in out and out["hide_branding"] is not None:
+        out["hide_branding"] = bool(out["hide_branding"])
+    if "allowed_domains" in out and out["allowed_domains"] is not None:
+        out["allowed_domains"] = _validate_allowed_domains(out["allowed_domains"])
+    return out
+
+
 async def create_bot(principal: dict[str, Any], body: BotCreateRequest) -> dict[str, Any]:
     if principal.get("auth_type") != "oauth":
         raise HTTPException(
             status_code=403,
             detail="Bot creation requires an OAuth2 access token. Single-bot API keys cannot create additional bots.",
         )
-    row = {
+    row: dict[str, Any] = {
         "user_id": principal["user_id"],
         "name": body.name,
         "welcome_message": body.welcome_message or "Hello! How can I help you today?",
@@ -114,6 +184,26 @@ async def create_bot(principal: dict[str, Any], body: BotCreateRequest) -> dict[
         "primary_color": body.primary_color or "#f97316",
         "response_language": body.response_language,
     }
+    optional_fields = (
+        "widget_style",
+        "strict_mode",
+        "lead_capture_enabled",
+        "avatar_url",
+        "avatar_icon",
+        "logo_url",
+        "teaser_message",
+        "conversation_starters",
+        "custom_css",
+        "hide_branding",
+        "allowed_domains",
+    )
+    extra: dict[str, Any] = {}
+    for field_name in optional_fields:
+        val = getattr(body, field_name, None)
+        if val is not None:
+            extra[field_name] = val
+    if extra:
+        row.update(_validate_and_normalize_bot_config_fields(extra))
     res = await run_db(lambda: supabase.table("chatty_bots").insert(row).execute())
     created = res.data[0] if res.data else None
     if not created:
@@ -152,6 +242,7 @@ async def update_bot(principal: dict[str, Any], bot_id: str, body: BotUpdateRequ
     updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    updates = _validate_and_normalize_bot_config_fields(updates)
 
     if updates.get("google_connected_account_id"):
         user = await _oauth.user_dict_for_principal(principal)
@@ -179,7 +270,23 @@ async def delete_bot(principal: dict[str, Any], bot_id: str) -> dict[str, Any]:
     return {"deleted": True, "bot_id": bot_id, "name": bot.get("name")}
 
 
+def _validate_http_url_field(url: str, field_name: str) -> str:
+    clean = (url or "").strip()
+    if not clean:
+        return ""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(clean)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a valid http(s) URL")
+    return clean
+
+
 async def clone_bot(principal: dict[str, Any], bot_id: str, new_name: str) -> dict[str, Any]:
+    if principal.get("auth_type") != "oauth":
+        raise HTTPException(
+            status_code=403,
+            detail="Cloning a bot requires an OAuth2 access token. Single-bot API keys cannot create additional bots.",
+        )
     bot = await _oauth.require_bot_access(principal, bot_id)
     clone_row = {
         "user_id": principal["user_id"],
@@ -208,19 +315,20 @@ async def update_widget_styling(principal: dict[str, Any], bot_id: str, body: Wi
     if body.widget_style is not None:
         updates["widget_style"] = body.widget_style
     if body.avatar_url is not None:
-        updates["avatar_url"] = body.avatar_url
+        updates["avatar_url"] = _validate_http_url_field(body.avatar_url, "avatar_url")
     if body.avatar_icon is not None:
         updates["avatar_icon"] = body.avatar_icon
     if body.header_logo_url is not None:
-        updates["logo_url"] = body.header_logo_url
+        updates["logo_url"] = _validate_http_url_field(body.header_logo_url, "header_logo_url")
     if body.teaser_message is not None:
         updates["teaser_message"] = body.teaser_message
     if body.conversation_starters is not None:
         updates["conversation_starters"] = body.conversation_starters
     if body.custom_css is not None:
         css = body.custom_css.strip()
-        if re.search(r"<\s*/\s*style|<\s*script", css, re.IGNORECASE):
-            raise HTTPException(status_code=400, detail="custom_css cannot contain script or closing style tags")
+        if re.search(r"<\s*/\s*style|<\s*script|expression\s*\(|javascript\s*:", css, re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="custom_css contains disallowed script, style-escape, or expression directives")
+        css = re.sub(r"@import\b[^;]*(?:;|$)", "", css, flags=re.IGNORECASE).strip()
         updates["custom_css"] = css
     if body.hide_branding is not None:
         updates["hide_branding"] = body.hide_branding
@@ -604,8 +712,8 @@ async def configure_byok(principal: dict[str, Any], bot_id: str, body: BYOKConfi
     user = await _oauth.user_dict_for_principal(principal)
     await verify_bot_permission(bot_id, user, "byok")
 
-    if body.provider not in ("openai", "anthropic", "openrouter"):
-        raise HTTPException(status_code=400, detail="provider must be openai, anthropic, or openrouter")
+    if body.provider not in ("openai", "anthropic", "openrouter", "groq"):
+        raise HTTPException(status_code=400, detail="provider must be openai, anthropic, openrouter, or groq")
 
     update: dict[str, Any] = {"byok_provider": body.provider, "byok_model": body.model}
     if body.api_key:
@@ -699,6 +807,7 @@ async def create_webhook_subscription(principal: dict[str, Any], bot_id: str, ur
     from app.core.ssrf import UnsafeURLError, assert_safe_url_async
     from plugins import notifications as notify
 
+    await _oauth.require_bot_access(principal, bot_id)
     user = await _oauth.user_dict_for_principal(principal)
     await verify_bot_permission(bot_id, user, "webhooks")
 
@@ -713,9 +822,12 @@ async def create_webhook_subscription(principal: dict[str, Any], bot_id: str, ur
     if not valid_events:
         raise HTTPException(status_code=400, detail=f"events must include at least one of: {', '.join(notify.WEBHOOK_EVENTS)}")
 
-    secret = f"whsec_{_secrets.token_hex(24)}"
+    from app.core.crypto import encrypt_secret
+
+    raw_secret = f"whsec_{_secrets.token_hex(24)}"
+    encrypted_secret = encrypt_secret(raw_secret)
     row = await run_db(lambda: supabase.table("chatty_webhooks").insert({
-        "bot_id": bot_id, "url": url, "events": valid_events, "secret": secret, "active": True,
+        "bot_id": bot_id, "url": url, "events": valid_events, "secret": encrypted_secret, "active": True,
     }).execute())
     # Deliberately logs the destination URL and events, never the signing
     # secret - this is the single tool that can point bot events (which can
@@ -723,10 +835,13 @@ async def create_webhook_subscription(principal: dict[str, Any], bot_id: str, ur
     # the one place a later audit most needs a durable record of where data
     # started flowing and when.
     await _write_audit_log(bot_id, "webhook_created", f"Subscribed {url} to events: {', '.join(valid_events)}")
-    return row.data[0] if row.data else {"url": url, "events": valid_events}
+    result = dict(row.data[0]) if row.data else {"url": url, "events": valid_events}
+    result["secret"] = raw_secret
+    return result
 
 
 async def list_webhook_subscriptions(principal: dict[str, Any], bot_id: str) -> list[dict[str, Any]]:
+    await _oauth.require_bot_access(principal, bot_id)
     user = await _oauth.user_dict_for_principal(principal)
     await verify_bot_permission(bot_id, user, "webhooks")
     res = await run_db(lambda: supabase.table("chatty_webhooks").select(
@@ -736,6 +851,7 @@ async def list_webhook_subscriptions(principal: dict[str, Any], bot_id: str) -> 
 
 
 async def delete_webhook_subscription(principal: dict[str, Any], bot_id: str, webhook_id: str) -> dict[str, Any]:
+    await _oauth.require_bot_access(principal, bot_id)
     user = await _oauth.user_dict_for_principal(principal)
     await verify_bot_permission(bot_id, user, "webhooks")
     res = await run_db(lambda: supabase.table("chatty_webhooks").select("id, url").eq("id", webhook_id).eq("bot_id", bot_id).execute())

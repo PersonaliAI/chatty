@@ -13,6 +13,8 @@ mental model - and a single check_scope() call - covers both auth methods.
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar, Token
+import datetime
 import hashlib
 import secrets
 import time
@@ -21,6 +23,56 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from app.core.clients import supabase
 from app.core.db import run_db
+
+VALID_SCOPES = frozenset({"chat", "read", "write", "admin"})
+
+_current_request_var: ContextVar[Any] = ContextVar("chatty_oauth_current_request", default=None)
+_resolved_principal_cache_var: ContextVar[Optional[dict[str, dict[str, Any]]]] = ContextVar(
+    "chatty_oauth_principal_cache",
+    default=None,
+)
+
+
+def set_request_context(request: Any) -> tuple[Token, Token]:
+    """Bind the active HTTP Request and an isolated per-request principal cache."""
+    req_tok = _current_request_var.set(request)
+    cache_tok = _resolved_principal_cache_var.set({})
+    return req_tok, cache_tok
+
+
+def reset_request_context(tokens: tuple[Token, Token]) -> None:
+    """Restore previous request/cache ContextVar state at the end of a request."""
+    req_tok, cache_tok = tokens
+    _current_request_var.reset(req_tok)
+    _resolved_principal_cache_var.reset(cache_tok)
+
+
+def validate_scopes(scopes: list[str] | str) -> list[str]:
+    """Validate and normalize requested OAuth/API-key scopes against VALID_SCOPES."""
+    if isinstance(scopes, str):
+        raw_list = scopes.split()
+    elif isinstance(scopes, (list, tuple, set)):
+        raw_list = [str(s).strip() for s in scopes if str(s).strip()]
+    else:
+        raise HTTPException(status_code=400, detail="scopes must be a non-empty list of valid scope names")
+
+    if not raw_list:
+        raise HTTPException(status_code=400, detail="At least one valid scope is required")
+
+    invalid = [s for s in raw_list if s not in VALID_SCOPES]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid scope(s): {', '.join(invalid)}. Allowed scopes: {', '.join(sorted(VALID_SCOPES))}",
+        )
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for s in raw_list:
+        if s not in seen:
+            seen.add(s)
+            normalized.append(s)
+    return normalized
 
 ACCESS_TOKEN_TTL_SECONDS = 60 * 60          # 1 hour
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
@@ -113,7 +165,6 @@ async def resolve_access_token(authorization: Optional[str]) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     if row.get("revoked"):
         raise HTTPException(status_code=401, detail="Access token revoked")
-    import datetime
     expires_value = row["access_expires_at"]
     expires_at = (expires_value if isinstance(expires_value, datetime.datetime)
                   else datetime.datetime.fromisoformat(str(expires_value).replace("Z", "+00:00")))
@@ -121,7 +172,9 @@ async def resolve_access_token(authorization: Optional[str]) -> dict[str, Any]:
         expires_at = expires_at.replace(tzinfo=datetime.timezone.utc)
     if expires_at < datetime.datetime.now(datetime.timezone.utc):
         raise HTTPException(status_code=401, detail="Access token expired")
-    return row
+    result_row = dict(row)
+    result_row["_expires_at_ts"] = int(expires_at.timestamp())
+    return result_row
 
 
 
@@ -135,8 +188,8 @@ async def resolve_principal(authorization: Optional[str], request: Any = None) -
     (see require_bot_access below).
 
     Returns a common shape:
-      {"auth_type": "oauth", "user_id": ..., "scopes": [...], "client_id": ...}
-      {"auth_type": "api_key", "user_id": ..., "scopes": [...], "bot_id": ..., "key_row": {...}}
+      {"auth_type": "oauth", "user_id": ..., "scopes": [...], "client_id": ..., "expires_at": <int|None>}
+      {"auth_type": "api_key", "user_id": ..., "scopes": [...], "bot_id": ..., "key_row": {...}, "expires_at": None}
 
     IMPORTANT: "user_id" here is always the Supabase **auth_user_id**, not
     the internal `users.id` - matching chatty_bots.user_id and
@@ -149,15 +202,42 @@ async def resolve_principal(authorization: Optional[str], request: Any = None) -
     has to store auth_user_id too, or every downstream require_bot_access
     check silently compares the wrong id space.
     """
+    eff_request = request if request is not None else _current_request_var.get()
+    cache = _resolved_principal_cache_var.get()
+    cache_key = (authorization or "").strip()
+    if cache is not None and cache_key and cache_key in cache:
+        return cache[cache_key]
+
     raw = (authorization or "").split(" ", 1)[-1].strip()
     if raw.startswith(_ACCESS_TOKEN_PREFIX):
         token_row = await resolve_access_token(authorization)
-        return {
+        if eff_request is not None:
+            from app.core import security as _sec
+            await _sec.check_ip_rate(eff_request)
+        expires_at_ts = token_row.get("_expires_at_ts")
+        if expires_at_ts is None and token_row.get("access_expires_at"):
+            try:
+                exp_val = token_row["access_expires_at"]
+                exp_dt = (
+                    exp_val if isinstance(exp_val, datetime.datetime)
+                    else datetime.datetime.fromisoformat(str(exp_val).replace("Z", "+00:00"))
+                )
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+                expires_at_ts = int(exp_dt.timestamp())
+            except Exception:
+                expires_at_ts = None
+        principal: dict[str, Any] = {
             "auth_type": "oauth",
             "user_id": token_row["user_id"],
             "scopes": (token_row.get("scope") or "").split(),
             "client_id": token_row["client_id"],
+            "expires_at": expires_at_ts,
         }
+        if cache is not None and cache_key:
+            cache[cache_key] = principal
+        return principal
+
     # API key path - resolved directly to avoid importing main.py (circular router imports)
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer API key")
@@ -170,17 +250,28 @@ async def resolve_principal(authorization: Optional[str], request: Any = None) -
         raise HTTPException(status_code=401, detail="Invalid API key")
     if key_row.get("revoked"):
         raise HTTPException(status_code=401, detail="API key revoked")
-    if request is not None:
+    if eff_request is not None:
         from app.core import security as _sec
-        _sec.check_ip_allowlist(key_row, request)
-        await _sec.check_ip_rate(request)
-    return {
+        _sec.check_ip_allowlist(key_row, eff_request)
+        await _sec.check_ip_rate(eff_request)
+        key_id = str(key_row.get("id") or "")
+        if key_id and await _sec.ip_rate_limited(f"apikey:{key_id}", limit=60, window=60):
+            raise HTTPException(
+                status_code=429,
+                detail="API key rate limit exceeded. Please slow down.",
+                headers={"Retry-After": "60"},
+            )
+    principal = {
         "auth_type": "api_key",
         "user_id": key_row["user_id"],
         "scopes": key_row.get("scopes") or ["chat", "read"],
         "bot_id": key_row.get("bot_id"),
         "key_row": key_row,
+        "expires_at": None,
     }
+    if cache is not None and cache_key:
+        cache[cache_key] = principal
+    return principal
 
 
 async def record_api_key_usage(key_id: str) -> None:
@@ -213,12 +304,16 @@ def check_principal_scope(principal: dict[str, Any], required: str) -> None:
 async def user_dict_for_principal(principal: dict[str, Any]) -> dict[str, Any]:
     """Bridges an OAuth/API-key principal into the full `users` row shape
     app.core.permissions.verify_bot_permission expects (auth_user_id +
-    email, for its owner-vs-team-member RBAC check) - for endpoints that
-    need real permission checking beyond simple bot ownership (e.g. team
-    member management), not just require_bot_access's ownership check."""
+    email, for its owner-vs-team-member RBAC check) while preserving
+    `auth_type`, `principal_bot_id`, and `scopes` for downstream boundary checks."""
     from app.core.deps import get_user_by_auth_id  # local import avoids a cycle
 
-    return await run_db(lambda: get_user_by_auth_id(principal["user_id"]))
+    user = await run_db(lambda: get_user_by_auth_id(principal["user_id"]))
+    enriched = dict(user)
+    enriched["auth_type"] = principal.get("auth_type")
+    enriched["principal_bot_id"] = principal.get("bot_id")
+    enriched["scopes"] = list(principal.get("scopes") or [])
+    return enriched
 
 
 async def require_bot_access(principal: dict[str, Any], bot_id: str) -> dict[str, Any]:

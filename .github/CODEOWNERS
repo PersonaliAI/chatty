@@ -1,24 +1,44 @@
-# Global owners
+# Global default owners
 * @PersonaliAI/core
 
-# Backend
-/backend/ @PersonaliAI/backend
-/backend/plugins/ @PersonaliAI/backend
+# Security, Cryptography & Supply Chain
+/SECURITY.md @PersonaliAI/security @PersonaliAI/core
+/.gitleaks.toml @PersonaliAI/security @PersonaliAI/infra
+/backend/app/core/crypto.py @PersonaliAI/security @PersonaliAI/backend
+/backend/app/core/security.py @PersonaliAI/security @PersonaliAI/backend
+/backend/app/core/oauth.py @PersonaliAI/security @PersonaliAI/backend
+/backend/app/core/ssrf.py @PersonaliAI/security @PersonaliAI/backend
+/backend/app/core/permissions.py @PersonaliAI/security @PersonaliAI/backend
 
-# Frontend
+# Infrastructure, Containers, Kubernetes & CI/CD
+/docker-compose.yml @PersonaliAI/infra @PersonaliAI/security
+/render.yaml @PersonaliAI/infra @PersonaliAI/security
+/Makefile @PersonaliAI/infra
+/.pre-commit-config.yaml @PersonaliAI/infra
+/deploy/ @PersonaliAI/infra @PersonaliAI/security
+/backend/Dockerfile* @PersonaliAI/infra @PersonaliAI/security
+/backend/cloudbuild-*.yaml @PersonaliAI/infra @PersonaliAI/security
+/frontend/Dockerfile* @PersonaliAI/infra @PersonaliAI/security
+/.github/ @PersonaliAI/core @PersonaliAI/infra @PersonaliAI/security
+
+# Backend & Plugins
+/backend/ @PersonaliAI/backend
+/backend/plugins/ @PersonaliAI/backend @PersonaliAI/security
+/plugins/ @PersonaliAI/security @PersonaliAI/core
+
+# Frontend & React SDK
 /frontend/ @PersonaliAI/frontend
 /frontend/packages/ @PersonaliAI/frontend
+/frontend/src/app/(legal)/ @PersonaliAI/core @PersonaliAI/security
 
-# Infrastructure
-/docker-compose.yml @PersonaliAI/infra
-/.github/ @PersonaliAI/core
-
-# SDKs
+# SDKs & Integrations
 /sdks/ @PersonaliAI/sdks
-
-# Integrations
 /integrations/ @PersonaliAI/integrations
 
-# Documentation
+# Governance, Licensing & Documentation
 /docs/ @PersonaliAI/docs
+/GOVERNANCE.md @PersonaliAI/core
+/MAINTAINERS.md @PersonaliAI/core
+/CLAIMS_REGISTER.md @PersonaliAI/core @PersonaliAI/docs
+/THIRD_PARTY_LICENSES.md @PersonaliAI/core @PersonaliAI/security
 *.md @PersonaliAI/docs

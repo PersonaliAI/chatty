@@ -1,6 +1,6 @@
 {
   "name": "chatty",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "overrides": {
     "@ts-morph/common": {
@@ -31,7 +31,9 @@
     "test:contrast": "node scripts/verify-contrast.mjs",
     "test:rich-content": "node --experimental-strip-types --test scripts/test-rich-content.mjs",
     "test:widget-history": "node --experimental-strip-types --test scripts/test-widget-history.mjs",
-    "test:visitor-identity": "node --test scripts/test-visitor-identity.mjs"
+    "test:visitor-identity": "node --test scripts/test-visitor-identity.mjs",
+    "test:security": "node --experimental-strip-types --test scripts/test-security-hardening.mjs",
+    "test:all": "npm run test:visitor-identity && npm run test:rich-content && npm run test:widget-history && npm run test:security"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
@@ -65,9 +67,8 @@
     "emoji-picker-react": "^4.19.1",
     "firebase": "^12.18.0",
     "framer-motion": "^12.38.0",
-    "gsap": "^3.15.0",
     "katex": "0.19.0",
-    "livekit-client": "^2.22.3",
+    "livekit-client": "2.22.3",
     "lucide-react": "^1.14.0",
     "moment-timezone": "^0.6.3",
     "motion": "^12.23.24",

@@ -17,12 +17,14 @@ is unconfigured - the side-effects are best-effort.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import html as _html
 import json
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -30,6 +32,7 @@ from typing import Any, Optional
 import httpx
 
 from app.core import ssrf
+from app.core.crypto import decrypt_secret
 from app.core.db import run_db
 from app.core.ssrf import UnsafeURLError
 from app.adapters.redis_jobs import RedisJobQueue
@@ -574,13 +577,48 @@ def sign_webhook_body(secret: str, body: bytes) -> str:
     return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
-async def _post_signed_webhook(url: str, secret: str, payload: dict) -> tuple[bool, Optional[str]]:
-    """Returns (success, error_message)."""
+def sign_standard_webhook(secret: str, webhook_id: str, timestamp: int, body: bytes) -> str:
+    """Compute a Standard Webhooks `v1,<base64>` HMAC-SHA256 signature over
+    `<webhook-id>.<webhook-timestamp>.<body>`."""
+    clean_secret = (secret or "").strip()
+    if clean_secret.startswith("whsec_"):
+        raw_part = clean_secret[6:]
+        try:
+            key_bytes = base64.b64decode(raw_part, validate=True)
+        except Exception:
+            key_bytes = raw_part.encode("utf-8")
+    else:
+        key_bytes = clean_secret.encode("utf-8")
+    signed_content = f"{webhook_id}.{timestamp}.".encode("utf-8") + body
+    sig_b64 = base64.b64encode(hmac.new(key_bytes, signed_content, hashlib.sha256).digest()).decode("utf-8")
+    return f"v1,{sig_b64}"
+
+
+async def _post_signed_webhook(
+    url: str,
+    secret: str,
+    payload: dict,
+    *,
+    delivery_id: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
+    """Returns (success, error_message). Emits Standard Webhooks headers
+    (`webhook-id`, `webhook-timestamp`, `webhook-signature`) alongside legacy `X-Chatty-Signature`."""
     from app.services.slack_escalation import _is_slack_webhook_url, format_slack_webhook_payload
 
     effective_payload = format_slack_webhook_payload(payload) if _is_slack_webhook_url(url) else payload
     body = json.dumps(effective_payload, default=str).encode()
-    signature = sign_webhook_body(secret, body)
+    raw_secret = decrypt_secret(secret) if secret else ""
+    legacy_signature = sign_webhook_body(raw_secret, body)
+    msg_id = delivery_id or f"msg_{uuid.uuid4().hex}"
+    ts = int(time.time())
+    std_signature = sign_standard_webhook(raw_secret, msg_id, ts, body)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Chatty-Signature": legacy_signature,
+        "webhook-id": msg_id,
+        "webhook-timestamp": str(ts),
+        "webhook-signature": std_signature,
+    }
     # Re-checked here, not just at registration - retries can happen up to
     # WEBHOOK_BACKOFF_SCHEDULE's full 8h window after the URL was validated,
     # long enough for DNS to point somewhere else by delivery time.
@@ -592,7 +630,7 @@ async def _post_signed_webhook(url: str, secret: str, payload: dict) -> tuple[bo
             r = await ssrf.request_async(
                 client, "POST", url,
                 content=body,
-                headers={"Content-Type": "application/json", "X-Chatty-Signature": signature},
+                headers=headers,
             )
         if r.status_code < 300:
             return True, None
@@ -647,14 +685,31 @@ async def enqueue_webhook_event(
 
     queue = job_queue or _webhook_job_queue
     for wh in subscribed:
+        delivery_id = f"msg_{uuid.uuid4().hex}"
         if queue:
+            delivery_row_id = None
             try:
+                ins_res = await run_db(lambda wh_id=wh["id"]: supabase.table("chatty_webhook_deliveries").insert({
+                    "webhook_id": wh_id,
+                    "event": event,
+                    "payload": payload,
+                    "status": "queued",
+                    "attempt_count": 0,
+                }).execute())
+                if getattr(ins_res, "data", None):
+                    delivery_row_id = ins_res.data[0].get("id")
+            except Exception:
+                logger.debug("Non-fatal: could not pre-log queued webhook delivery", exc_info=True)
+            try:
+                # Security: NEVER serialize plaintext webhook signing secret into Redis Streams.
+                # Pass only webhook_id + delivery metadata; worker looks up and decrypts secret from DB.
                 await queue.enqueue(
                     name="webhook.deliver",
                     payload={
                         "webhook_id": wh["id"],
+                        "delivery_id": delivery_id,
+                        "delivery_row_id": delivery_row_id,
                         "url": wh["url"],
-                        "secret": wh["secret"],
                         "payload": payload,
                     },
                     idempotency_key=f"{wh['id']}:{payload['timestamp']}:{event}",
@@ -662,12 +717,23 @@ async def enqueue_webhook_event(
                 continue
             except Exception:
                 logger.exception("webhook queue publish failed; falling back to inline delivery")
-        ok, err = await _post_signed_webhook(wh["url"], wh["secret"], payload)
+        ok, err = await _post_signed_webhook(wh["url"], wh["secret"], payload, delivery_id=delivery_id)
         if ok:
+            try:
+                await run_db(lambda wh_id=wh["id"]: supabase.table("chatty_webhook_deliveries").insert({
+                    "webhook_id": wh_id,
+                    "event": event,
+                    "payload": payload,
+                    "status": "delivered",
+                    "attempt_count": 1,
+                    "delivered_at": datetime.now(timezone.utc).isoformat(),
+                }).execute())
+            except Exception:
+                pass
             continue
         try:
-            await run_db(lambda: supabase.table("chatty_webhook_deliveries").insert({
-                "webhook_id": wh["id"],
+            await run_db(lambda wh_id=wh["id"], err_msg=err: supabase.table("chatty_webhook_deliveries").insert({
+                "webhook_id": wh_id,
                 "event": event,
                 "payload": payload,
                 "status": "pending",
@@ -675,23 +741,120 @@ async def enqueue_webhook_event(
                 "next_attempt_at": (
                     datetime.now(timezone.utc) + timedelta(seconds=WEBHOOK_BACKOFF_SCHEDULE[0])
                 ).isoformat(),
-                "last_error": err,
+                "last_error": err_msg,
             }).execute())
         except Exception:
             logger.exception("failed to enqueue webhook retry for %s", wh.get("url"))
 
 
-async def process_webhook_job(job: dict) -> tuple[bool, Optional[str]]:
+async def _record_worker_delivery_outcome(
+    sb: Any,
+    *,
+    webhook_id: Optional[str],
+    delivery_row_id: Optional[str],
+    payload: dict,
+    ok: bool,
+    err: Optional[str],
+) -> None:
+    if sb is None or not webhook_id:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        if delivery_row_id:
+            upd: dict[str, Any] = {
+                "status": "delivered" if ok else "failed",
+                "attempt_count": 1,
+                "last_error": None if ok else err,
+            }
+            if ok:
+                upd["delivered_at"] = now_iso
+            await run_db(
+                lambda: sb.table("chatty_webhook_deliveries")
+                .update(upd)
+                .eq("id", delivery_row_id)
+                .execute()
+            )
+        else:
+            row: dict[str, Any] = {
+                "webhook_id": webhook_id,
+                "event": str(payload.get("event") or "unknown"),
+                "payload": payload,
+                "status": "delivered" if ok else "failed",
+                "attempt_count": 1,
+                "last_error": None if ok else err,
+            }
+            if ok:
+                row["delivered_at"] = now_iso
+            await run_db(lambda: sb.table("chatty_webhook_deliveries").insert(row).execute())
+    except Exception:
+        logger.debug("Non-fatal: failed to record worker webhook delivery outcome", exc_info=True)
+
+
+async def process_webhook_job(job: dict, *, supabase_client: Any = None) -> tuple[bool, Optional[str]]:
     """Worker entry point for one queued webhook delivery.
 
-    The worker intentionally receives a complete signed-delivery envelope so it
-    never needs access to the dashboard request context. Retries and durable
-    status updates remain owned by the delivery worker/database transaction.
+    Looks up and decrypts the webhook signing secret by `webhook_id` from
+    `chatty_webhooks` (never relying on plaintext secrets in Redis Streams),
+    delivers with Standard Webhooks headers, and records the outcome in
+    `chatty_webhook_deliveries`.
     """
-    required = ("url", "secret", "payload")
-    if any(not job.get(key) for key in required):
+    payload = job.get("payload")
+    if not isinstance(payload, dict) or not payload:
         return False, "invalid webhook job payload"
-    return await _post_signed_webhook(job["url"], job["secret"], job["payload"])
+
+    webhook_id = job.get("webhook_id")
+    delivery_id = job.get("delivery_id")
+    delivery_row_id = job.get("delivery_row_id")
+
+    sb = supabase_client
+    if webhook_id:
+        if sb is None:
+            from app.core.clients import supabase as _default_supabase
+            sb = _default_supabase
+        try:
+            wh_res = await run_db(
+                lambda: sb.table("chatty_webhooks")
+                .select("id, url, secret, active")
+                .eq("id", webhook_id)
+                .limit(1)
+                .execute()
+            )
+            wh = wh_res.data[0] if (wh_res and wh_res.data) else None
+        except Exception as exc:
+            logger.warning("Failed to look up webhook %s in worker: %s", webhook_id, exc)
+            return False, f"webhook lookup failed: {exc}"
+        if not wh or not wh.get("active"):
+            await _record_worker_delivery_outcome(
+                sb,
+                webhook_id=webhook_id,
+                delivery_row_id=delivery_row_id,
+                payload=payload,
+                ok=False,
+                err="webhook removed or deactivated",
+            )
+            return False, "webhook removed or deactivated"
+        url = wh["url"]
+        secret = decrypt_secret(wh.get("secret") or "")
+        ok, err = await _post_signed_webhook(url, secret, payload, delivery_id=delivery_id)
+        await _record_worker_delivery_outcome(
+            sb,
+            webhook_id=webhook_id,
+            delivery_row_id=delivery_row_id,
+            payload=payload,
+            ok=ok,
+            err=err,
+        )
+        return ok, err
+
+    # Legacy rolling-deploy fallback for in-flight jobs without webhook_id
+    if not job.get("url") or not job.get("secret"):
+        return False, "invalid webhook job payload"
+    return await _post_signed_webhook(
+        job["url"],
+        decrypt_secret(str(job["secret"])),
+        payload,
+        delivery_id=delivery_id,
+    )
 
 
 async def process_due_webhook_retries(supabase, *, limit: int = 100) -> dict:

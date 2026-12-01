@@ -11,6 +11,7 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import os
+import signal
 import sys
 from typing import Any
 
@@ -35,7 +36,7 @@ async def process_single_event(event: dict[str, Any]) -> bool:
         # If payload contains an inbound message to be processed via OmnichannelPipeline
         if "inbound_message" in payload and bot_id:
             from app.services.omnichannel import InboundMessage, OmnichannelPipeline
-            from app.services.omnichannel.bot_helpers import unpack_omnichannel_bot_row
+            from app.services.omnichannel.config_store import unpack_omnichannel_bot_row
 
             # Fetch bot and owner
             bot_res = await run_db(
@@ -125,10 +126,36 @@ async def drain_event_log(limit: int = 50) -> dict[str, Any]:
     }
 
 
-async def run_worker_loop(interval_sec: float = 3.0) -> None:
-    """Continuous polling loop for running as a standalone worker container/service."""
+def _install_signal_handlers(stop_event: asyncio.Event) -> None:
+    """Register SIGTERM/SIGINT handlers that trigger graceful worker shutdown."""
+    loop = asyncio.get_running_loop()
+
+    def _request_stop(*_args: Any) -> None:
+        if not stop_event.is_set():
+            logger.info("Event log worker received shutdown signal; draining current batch...")
+            loop.call_soon_threadsafe(stop_event.set)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            try:
+                signal.signal(sig, _request_stop)
+            except (ValueError, OSError):
+                pass
+
+
+async def run_worker_loop(
+    interval_sec: float = 3.0,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Continuous polling loop with graceful SIGTERM/SIGINT shutdown."""
+    shutdown = stop_event or asyncio.Event()
+    if stop_event is None:
+        _install_signal_handlers(shutdown)
+
     logger.info("Starting Chatty Enterprise Event Log Worker (poll interval: %.1fs)...", interval_sec)
-    while True:
+    while not shutdown.is_set():
         try:
             stats = await drain_event_log(limit=50)
             if stats["processed"] > 0:
@@ -144,7 +171,13 @@ async def run_worker_loop(interval_sec: float = 3.0) -> None:
         except Exception as exc:
             logger.exception("Unexpected error in event log worker loop: %s", exc)
 
-        await asyncio.sleep(interval_sec)
+        if shutdown.is_set():
+            break
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=interval_sec)
+        except asyncio.TimeoutError:
+            continue
+    logger.info("Event log worker stopped cleanly.")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -24,6 +25,7 @@ logger = logging.getLogger("chatty.omnichannel.tiktok")
 
 TIKTOK_OPEN_API_SEND_URL = "https://open.tiktokapis.com/v2/business/message/send/"
 TIKTOK_BUSINESS_API_SEND_URL = "https://business-api.tiktok.com/open_api/v1.3/business/message/send/"
+_TIKTOK_AUTH_HOST_SUFFIXES = (".tiktokapis.com", ".tiktok.com", ".tiktokcdn.com", ".tiktokv.com")
 
 
 def verify_tiktok_signature(raw_body: bytes, signature_header: str, client_secret: str) -> bool:
@@ -65,12 +67,23 @@ def verify_tiktok_signature(raw_body: bytes, signature_header: str, client_secre
     return hmac.compare_digest(expected_raw.lower(), clean_sig.lower())
 
 
+def _is_tiktok_auth_host(media_url: str) -> bool:
+    try:
+        parsed = urlparse(media_url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme == "https" and any(
+        host == suffix.lstrip(".") or host.endswith(suffix) for suffix in _TIKTOK_AUTH_HOST_SUFFIXES
+    )
+
+
 async def download_tiktok_media(
     media_url: str,
     access_token: str = "",
     max_bytes: int = 20 * 1024 * 1024,
 ) -> tuple[Optional[bytes], Optional[str]]:
-    """Download TikTok media binary (e.g. user DM image)."""
+    """Download TikTok media binary (e.g. user DM image) without following redirects."""
     if not media_url or not media_url.startswith(("http://", "https://")):
         return None, None
     safe_media_url = media_url.replace("\r", "").replace("\n", "")[:200]
@@ -79,9 +92,9 @@ async def download_tiktok_media(
     except Exception:
         logger.warning("Blocked unsafe TikTok media URL: %s", safe_media_url)
         return None, None
-    headers = {"Authorization": f"Bearer {access_token}"} if access_token else {}
+    headers = {"Authorization": f"Bearer {access_token}"} if (access_token and _is_tiktok_auth_host(media_url)) else {}
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
             resp = await ssrf.request_async(client, "GET", media_url, headers=headers)
             if resp.status_code in (401, 403) and headers:
                 resp = await ssrf.request_async(client, "GET", media_url)

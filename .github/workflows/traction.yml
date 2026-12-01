@@ -4,27 +4,33 @@ on:
   schedule:
     # Run once daily at 00:00 UTC
     - cron: '0 0 * * *'
-  workflow_dispatch:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
 
 jobs:
   track-metrics:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
       - name: Fetch GitHub & Community Metrics
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRACTION_OUTPUT_PATH: ${{ runner.temp }}/traction_history.json
         run: python .github/scripts/track_metrics.py
 
       - name: Upload Traction Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: traction-metrics
-          path: docs/assets/traction_history.json
+          path: ${{ runner.temp }}/traction_history.json
+          retention-days: 90

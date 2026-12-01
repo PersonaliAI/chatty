@@ -80,7 +80,7 @@ CHATTY_SCOPES = [
     "profile",
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/drive.readonly",
 ]
 
 # Personal / Teammate calendar connection: Calendar only, strictly NO Drive or Gmail

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, type ComponentProps } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { type AgentState, type ReceivedMessage } from '@livekit/components-react';
 import { Streamdown } from 'streamdown';
 
@@ -19,6 +19,28 @@ import { AgentChatIndicator } from '@/components/agents-ui/agent-chat-indicator'
 import { ProductCard, type ProductCardData } from '@/components/product-card';
 
 type MessageWithAttachments = ReceivedMessage & { attachedFiles?: File[] };
+
+function AttachedImagePreview({ file }: { file: File }) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setObjectUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  if (!objectUrl) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={objectUrl}
+      alt={file.name || 'Attached image'}
+      className="mt-2 max-h-48 max-w-full rounded-lg object-contain"
+    />
+  );
+}
 
 function parseProductCards(content: string): { cleanContent: string; products: ProductCardData[] } {
   const items: ProductCardData[] = [];
@@ -149,8 +171,8 @@ export function AgentChatTranscript({
                               ))}
                             </div>
                           )}
-                          {(receivedMessage as MessageWithAttachments).attachedFiles?.filter((file) => file.type.startsWith('image/')).map((file) => (
-                            <img key={`${receivedMessage.id}-${file.name}`} src={URL.createObjectURL(file)} alt={file.name || 'Attached image'} className="mt-2 max-h-48 max-w-full rounded-lg object-contain" />
+                          {(receivedMessage as MessageWithAttachments).attachedFiles?.filter((file) => file.type.startsWith('image/')).map((file, idx) => (
+                            <AttachedImagePreview key={`${receivedMessage.id}-${file.name}-${idx}`} file={file} />
                           ))}
                         </BubbleContent>
                       </Bubble>

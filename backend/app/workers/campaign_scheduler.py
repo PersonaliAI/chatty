@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
@@ -172,7 +173,26 @@ async def schedule_campaigns_once(
     return stats
 
 
-async def run() -> None:  # pragma: no cover - deployment entry point
+def _install_signal_handlers(stop_event: asyncio.Event) -> None:
+    """Install SIGTERM/SIGINT handlers for graceful campaign scheduler shutdown."""
+    loop = asyncio.get_running_loop()
+
+    def _request_stop(*_args: Any) -> None:
+        if not stop_event.is_set():
+            logger.info("campaign scheduler received shutdown signal; exiting cleanly...")
+            loop.call_soon_threadsafe(stop_event.set)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            try:
+                signal.signal(sig, _request_stop)
+            except (ValueError, OSError):
+                pass
+
+
+async def run(stop_event: asyncio.Event | None = None) -> None:  # pragma: no cover - deployment entry point
     queue_url = os.environ.get("CHATTY_JOB_QUEUE_URL", "").strip()
     if not queue_url:
         raise RuntimeError("CHATTY_JOB_QUEUE_URL is required for the campaign scheduler")
@@ -184,15 +204,29 @@ async def run() -> None:  # pragma: no cover - deployment entry point
         raise RuntimeError("campaign scheduler dependencies are unavailable") from exc
     client = redis_asyncio.from_url(queue_url, decode_responses=True)
     queue = RedisJobQueue(queue_url, stream="chatty:webhooks", client=client)
+    shutdown = stop_event or asyncio.Event()
+    if stop_event is None:
+        _install_signal_handlers(shutdown)
+    interval = float(os.environ.get("CHATTY_CAMPAIGN_SCHEDULER_INTERVAL", "30"))
 
     try:
-        while True:
-            stats = await schedule_campaigns_tick(supabase, queue)
-            if stats and stats["planned"]:
-                logger.info("campaign scheduler tick=%s", stats)
-            await asyncio.sleep(float(os.environ.get("CHATTY_CAMPAIGN_SCHEDULER_INTERVAL", "30")))
+        while not shutdown.is_set():
+            try:
+                stats = await schedule_campaigns_tick(supabase, queue)
+                if stats and stats["planned"]:
+                    logger.info("campaign scheduler tick=%s", stats)
+            except asyncio.CancelledError:
+                logger.info("campaign scheduler cancelled; shutting down cleanly")
+                break
+            if shutdown.is_set():
+                break
+            try:
+                await asyncio.wait_for(shutdown.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
     finally:
         await client.aclose()
+        logger.info("campaign scheduler stopped cleanly")
 
 
 def main() -> None:  # pragma: no cover - deployment entry point

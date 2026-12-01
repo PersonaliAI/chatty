@@ -1,0 +1,25 @@
+{
+  "name": "chatty-integration",
+  "version": "2.4.0",
+  "description": "Official Chatty MCP plugin (81 tools, 9 resources, 5 prompts over Streamable HTTP) for managing AI chatbots, RAG knowledge bases, visual flows, proactive campaigns, live inbox, voice agents, WooCommerce, and 5-pillar performance scorecards.",
+  "author": {
+    "name": "PersonaliAI",
+    "url": "https://chatty.personaliai.com"
+  },
+  "homepage": "https://chatty.personaliai.com/#mcp",
+  "repository": "https://github.com/PersonaliAI/chatty",
+  "license": "MIT",
+  "keywords": [
+    "chatty",
+    "personaliai",
+    "mcp",
+    "fastmcp",
+    "chatbot",
+    "customer-support",
+    "rag",
+    "voice-agent",
+    "woocommerce"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

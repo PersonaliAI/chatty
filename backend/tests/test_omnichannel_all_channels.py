@@ -690,10 +690,12 @@ def test_update_visitor_timezone_tool():
     mock_supabase = MagicMock()
 
     with patch("plugins.agent_tools.run_db", new_callable=AsyncMock) as mock_db:
-        # Mock leads lookup returning empty, meetings lookup returning fake_meeting
+        # Mock matched chatty_leads row for this verified session_id, lead timezone update,
+        # and meetings lookup scoped strictly to the verified lead_id
         mock_db.side_effect = [
-            MagicMock(data=[]),             # leads lookup
-            MagicMock(data=[fake_meeting]), # meetings lookup
+            MagicMock(data=[{"id": "lead_tz_1", "email": "alex@example.com", "custom_fields": {}}]),
+            MagicMock(data=[]),             # update lead custom_fields.visitor_timezone
+            MagicMock(data=[fake_meeting]), # meetings lookup by verified lead_id
         ]
 
         context = {"bot_id": "bot_tz_1", "session_id": "tg:999888777", "visitor_timezone": "America/New_York"}
@@ -708,6 +710,21 @@ def test_update_visitor_timezone_tool():
         assert "reschedule" in res["instruction"].lower()
         # Ensure context was updated in-memory
         assert context["visitor_timezone"] == "Asia/Tokyo"
+
+    # 3. Verify security invariant: unverified email with no matched session lead MUST NOT disclose meetings
+    with patch("plugins.agent_tools.run_db", new_callable=AsyncMock) as mock_db:
+        mock_db.side_effect = [MagicMock(data=[])]
+        unverified_ctx = {"bot_id": "bot_tz_1", "session_id": "tg:stranger", "visitor_timezone": "UTC"}
+        res_unverified = asyncio.run(
+            _update_visitor_timezone(
+                {"timezone": "Tokyo", "visitor_email": "alex@example.com"},
+                user={},
+                supabase=mock_supabase,
+                context=unverified_ctx,
+            )
+        )
+        assert res_unverified["success"] is True
+        assert res_unverified["has_booked_meeting"] is False
 
 
 def test_resolve_omnichannel_visitor_timezone_from_lead():

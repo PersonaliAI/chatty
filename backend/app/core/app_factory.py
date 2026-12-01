@@ -5,6 +5,8 @@ exception handler. Route registration happens in main.py via include_router.
 from __future__ import annotations
 
 import logging
+from typing import Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -144,6 +146,36 @@ def _init_sentry() -> None:
         logger.exception("Sentry init failed - continuing without it")
 
 
+def _validate_widget_origin(raw_origin: Optional[str]) -> Optional[str]:
+    """Validate an Origin header for public widget embed CORS.
+
+    Returns the normalized origin string ONLY when it is a well-formed
+    ``https://`` origin (or local dev ``http://localhost`` / ``http://127.0.0.1``
+    or an explicitly allowlisted origin in ``ALLOWED_ORIGINS``). Never accepts
+    ``*``, ``null``, non-http(s) schemes, embedded credentials, paths, or
+    control characters.
+    """
+    if not raw_origin:
+        return None
+    origin = raw_origin.strip()
+    if not origin or origin in ("*", "null"):
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in origin):
+        return None
+    parsed = urlparse(origin)
+    if parsed.scheme not in ("https", "http"):
+        return None
+    if not parsed.hostname or parsed.username or parsed.password:
+        return None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params:
+        return None
+    host = parsed.hostname.lower()
+    normalized = origin.rstrip("/")
+    if parsed.scheme == "http" and host not in ("localhost", "127.0.0.1") and normalized not in ALLOWED_ORIGINS:
+        return None
+    return normalized
+
+
 def create_app() -> FastAPI:
     _init_sentry()
 
@@ -153,10 +185,11 @@ def create_app() -> FastAPI:
         description=_API_DESCRIPTION,
         contact={
             "name": "Chatty Support",
-            "email": "support@chatty.ai",
+            "email": "support@personaliai.com",
         },
         license_info={
-            "name": "Proprietary",
+            "name": "MIT",
+            "url": "https://opensource.org/licenses/MIT",
         },
         openapi_tags=_OPENAPI_TAGS,
         docs_url="/docs",
@@ -164,12 +197,15 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json",
     )
 
-    # Order matters: RequestID first (so it's available to security header middleware),
-    # then SecurityHeaders, then CORS.
-    app.add_middleware(_sec.SecurityHeadersMiddleware)
-    app.add_middleware(_sec.RequestIDMiddleware)
-    app.add_middleware(EnterpriseLoggingMiddleware)
+    # Starlette executes middleware in LIFO order (last registered = outermost).
+    # Desired request flow (outermost -> innermost):
+    #   RequestID -> _widget_open_cors -> CORSMiddleware -> SecurityHeaders
+    #   -> EnterpriseLogging -> Idempotency -> route handler
+    # Register innermost first so RequestID wraps EnterpriseLogging and every
+    # response carries X-Request-ID and security headers.
     app.add_middleware(IdempotencyMiddleware)
+    app.add_middleware(EnterpriseLoggingMiddleware)
+    app.add_middleware(_sec.SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=ALLOWED_ORIGINS,
@@ -181,16 +217,15 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _widget_open_cors(request: _StarletteRequest, call_next):
-        """Public widget endpoints are embedded on ANY customer domain, so they
-        can't use the fixed origin allowlist. Reflect the request Origin and
-        explicitly allow credentials for /api/widget/* because the visitor
-        identity exchange uses fetch credentials from the host page."""
+        """Public widget endpoints are embedded on customer domains, so they
+        cannot use a static origin allowlist. Validate the request Origin before
+        reflecting it with Allow-Credentials: true; NEVER emit '*' alongside
+        Access-Control-Allow-Credentials: true."""
         if request.url.path.startswith("/api/widget/"):
-            origin = request.headers.get("origin", "*")
+            raw_origin = request.headers.get("origin")
+            validated_origin = _validate_widget_origin(raw_origin)
             if request.method == "OPTIONS":
-                return _StarletteResponse(status_code=204, headers={
-                    "Access-Control-Allow-Origin": origin,
-                    "Access-Control-Allow-Credentials": "true",
+                headers: dict[str, str] = {
                     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
                     # The signed visitor capability is required by the shared
                     # widget transport, including public theme reads. Keep an
@@ -198,13 +233,34 @@ def create_app() -> FastAPI:
                     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Widget-Token, X-Chatty-Visitor, X-Request-ID, Idempotency-Key",
                     "Access-Control-Max-Age": "86400",
                     "Vary": "Origin",
-                })
+                }
+                if validated_origin:
+                    headers["Access-Control-Allow-Origin"] = validated_origin
+                    headers["Access-Control-Allow-Credentials"] = "true"
+                elif not raw_origin:
+                    headers["Access-Control-Allow-Origin"] = "*"
+                return _StarletteResponse(status_code=204, headers=headers)
+
             resp = await call_next(request)
-            resp.headers["Access-Control-Allow-Origin"] = origin
-            resp.headers["Access-Control-Allow-Credentials"] = "true"
             resp.headers["Vary"] = "Origin"
+            if validated_origin:
+                resp.headers["Access-Control-Allow-Origin"] = validated_origin
+                resp.headers["Access-Control-Allow-Credentials"] = "true"
+            elif not raw_origin:
+                resp.headers["Access-Control-Allow-Origin"] = "*"
+                if "access-control-allow-credentials" in resp.headers:
+                    del resp.headers["access-control-allow-credentials"]
+            else:
+                if "access-control-allow-origin" in resp.headers:
+                    del resp.headers["access-control-allow-origin"]
+                if "access-control-allow-credentials" in resp.headers:
+                    del resp.headers["access-control-allow-credentials"]
             return resp
         return await call_next(request)
+
+    # Outermost middleware: assigns X-Request-ID and sets request_id_var before
+    # logging, CORS, and route handlers execute.
+    app.add_middleware(_sec.RequestIDMiddleware)
 
     # Global exception handler - ensure CORS headers are present on 500 responses.
     # Starlette's CORSMiddleware only wraps SUCCESSFUL responses by default; when
@@ -224,20 +280,27 @@ def create_app() -> FastAPI:
             "unhandled exception on %s %s (request_id=%s)",
             request.method, request.url.path, request_id,
         )
-        origin = request.headers.get("origin", "")
-        allow_origin = origin if origin in ALLOWED_ORIGINS else (ALLOWED_ORIGINS[0] if ALLOWED_ORIGINS else "*")
+        raw_origin = (request.headers.get("origin") or "").strip()
+        headers: dict[str, str] = {"Vary": "Origin"}
+        if request_id:
+            headers["X-Request-ID"] = request_id
+        if request.url.path.startswith("/api/widget/"):
+            validated = _validate_widget_origin(raw_origin)
+            if validated:
+                headers["Access-Control-Allow-Origin"] = validated
+                headers["Access-Control-Allow-Credentials"] = "true"
+            elif not raw_origin:
+                headers["Access-Control-Allow-Origin"] = "*"
+        elif raw_origin and raw_origin in ALLOWED_ORIGINS:
+            headers["Access-Control-Allow-Origin"] = raw_origin
+            headers["Access-Control-Allow-Credentials"] = "true"
         detail = "internal server error"
         if request_id:
             detail = f"internal server error (request_id={request_id})"
         return JSONResponse(
             status_code=500,
             content={"detail": detail},
-            headers={
-                "Access-Control-Allow-Origin": allow_origin,
-                "Access-Control-Allow-Credentials": "true",
-                "Vary": "Origin",
-                **({"X-Request-ID": request_id} if request_id else {}),
-            },
+            headers=headers,
         )
 
     return app

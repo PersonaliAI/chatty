@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chatty-backend"
+version = "2.3.0"
+description = "Chatty by PersonaliAI — FastAPI backend, RAG engine, omnichannel router, LiveKit voice runtime, and 81-tool FastMCP server"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests", "voice_agent_cli/tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: tests requiring external services (Redis/Postgres/network)",
+    "slow: long-running verification suites",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    ".venv*",
+    "venv",
+    "__pycache__",
+    "supabase",
+    "load_testing",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = [
+    "E501",  # line length handled incrementally during refactors
+    "B008",  # FastAPI Depends()/Header()/Query() in function defaults
+    "B904",  # raise without from inside legacy exception handlers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E402", "F401", "F841", "B017"]
+"voice_agent_cli/tests/**" = ["E402", "F401", "F841", "B017"]
+"main.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["app/core", "app/schemas"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = false
+disable_error_code = ["import-untyped"]
+exclude = [
+    "^\\.venv",
+    "^venv/",
+    "^tests/",
+    "^supabase/",
+]
+
+[tool.bandit]
+targets = ["main.py", "app", "plugins"]
+exclude_dirs = ["tests", "voice_agent_cli/tests", ".venv", ".venv311", "venv"]
+# Skip test-only asserts (B101) and low-noise XML/try-except-pass checks where
+# explicit safe fallbacks are audited in code review; keep all injection,
+# crypto, SSRF, subprocess, deserialization, and TLS checks active.
+skips = ["B101", "B110", "B112"]
+severity = "medium"
+confidence = "medium"

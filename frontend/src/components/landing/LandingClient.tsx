@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { gsap } from "gsap";
 import {
   ArrowRight,
   Bot,
@@ -675,7 +674,7 @@ export default function LandingClient() {
   const [resourcesMenuOpen, setResourcesMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // GSAP DOM Element Refs
+  // Hero & Interactive DOM Element Refs
   const heroSectionRef = useRef<HTMLDivElement>(null);
   const heroBadgeRef = useRef<HTMLAnchorElement>(null);
   const heroHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -716,7 +715,7 @@ export default function LandingClient() {
     };
   }, [monthlyVisitors, monthlyTickets]);
 
-  // Animated Digital Rolling Counters powered by GSAP
+  // Animated Digital Rolling Counters (native requestAnimationFrame easing)
   const [animatedDeflected, setAnimatedDeflected] = useState(calculatedMetrics.deflectedTickets);
   const [animatedHours, setAnimatedHours] = useState(calculatedMetrics.hoursSaved);
   const [animatedLeads, setAnimatedLeads] = useState(calculatedMetrics.leadsCaptured);
@@ -730,20 +729,35 @@ export default function LandingClient() {
   });
 
   useEffect(() => {
-    gsap.to(metricTweenRef.current, {
+    const start = { ...metricTweenRef.current };
+    const target = {
       deflected: calculatedMetrics.deflectedTickets,
       hours: calculatedMetrics.hoursSaved,
       leads: calculatedMetrics.leadsCaptured,
       savings: calculatedMetrics.estimatedCostSavings,
-      duration: 0.45,
-      ease: "power2.out",
-      onUpdate: () => {
-        setAnimatedDeflected(Math.round(metricTweenRef.current.deflected));
-        setAnimatedHours(Math.round(metricTweenRef.current.hours));
-        setAnimatedLeads(Math.round(metricTweenRef.current.leads));
-        setAnimatedSavings(Math.round(metricTweenRef.current.savings));
-      },
-    });
+    };
+    const durationMs = 450;
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 2); // easeOutQuad
+      metricTweenRef.current.deflected = start.deflected + (target.deflected - start.deflected) * eased;
+      metricTweenRef.current.hours = start.hours + (target.hours - start.hours) * eased;
+      metricTweenRef.current.leads = start.leads + (target.leads - start.leads) * eased;
+      metricTweenRef.current.savings = start.savings + (target.savings - start.savings) * eased;
+      setAnimatedDeflected(Math.round(metricTweenRef.current.deflected));
+      setAnimatedHours(Math.round(metricTweenRef.current.hours));
+      setAnimatedLeads(Math.round(metricTweenRef.current.leads));
+      setAnimatedSavings(Math.round(metricTweenRef.current.savings));
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
   }, [calculatedMetrics]);
 
   // Pricing Toggle State
@@ -757,13 +771,12 @@ export default function LandingClient() {
   const activeLang = activeFeature.languages[activeLangIdx] || activeFeature.languages[0];
   const activeResponseLines = useMemo(() => activeLang.response.split("\n"), [activeLang]);
 
-  // Handle running/re-running code execution simulation with GSAP play spin
+  // Handle running/re-running code execution simulation with Web Animations API spin
   const handleTriggerRun = () => {
-    if (playIconRef.current) {
-      gsap.fromTo(
-        playIconRef.current,
-        { rotation: 0 },
-        { rotation: 360, duration: 0.5, ease: "power2.inOut" }
+    if (playIconRef.current && typeof playIconRef.current.animate === "function") {
+      playIconRef.current.animate(
+        [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
+        { duration: 500, easing: "cubic-bezier(0.45, 0, 0.55, 1)" }
       );
     }
     setIsExecuting(true);
@@ -902,105 +915,103 @@ export default function LandingClient() {
     };
   }, []);
 
-  // GSAP Creative Hero Entrance & Timeline
+  // Creative Hero Entrance & Floating Telemetry Pills (Web Animations API, WCAG reduced-motion aware)
   useEffect(() => {
-    const ctx = gsap.context(() => {
-      const tl = gsap.timeline({ defaults: { ease: "power3.out" } });
+    if (typeof window === "undefined") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const root = heroSectionRef.current;
+    if (!root) return;
 
-      if (heroBadgeRef.current) {
-        tl.from(heroBadgeRef.current, {
-          y: -16,
-          opacity: 0,
-          scale: 0.9,
-          duration: 0.6,
-        });
+    const animations: Animation[] = [];
+    const animateIfSupported = (el: Element | null, keyframes: Keyframe[], options: KeyframeAnimationOptions) => {
+      if (el && typeof (el as HTMLElement).animate === "function") {
+        animations.push((el as HTMLElement).animate(keyframes, options));
       }
+    };
 
-      // Kinetic 3D word-by-word flip-in
-      tl.fromTo(
-        ".hero-word",
+    animateIfSupported(
+      heroBadgeRef.current,
+      [
+        { opacity: 0, transform: "translateY(-16px) scale(0.9)" },
+        { opacity: 1, transform: "translateY(0) scale(1)" },
+      ],
+      { duration: 600, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "backwards" }
+    );
+
+    const words = root.querySelectorAll(".hero-word");
+    words.forEach((word, index) => {
+      animateIfSupported(
+        word,
+        [
+          { opacity: 0, transform: "translateY(48px) rotateX(-70deg) scale(0.92)" },
+          { opacity: 1, transform: "translateY(0) rotateX(0deg) scale(1)" },
+        ],
         {
-          y: 48,
-          rotateX: -70,
-          opacity: 0,
-          scale: 0.92,
-        },
-        {
-          y: 0,
-          rotateX: 0,
-          opacity: 1,
-          scale: 1,
-          duration: 0.8,
-          stagger: 0.045,
-          ease: "back.out(1.8)",
-        },
-        "-=0.3"
+          duration: 800,
+          delay: 150 + index * 45,
+          easing: "cubic-bezier(0.34, 1.56, 0.64, 1)",
+          fill: "backwards",
+        }
       );
+    });
 
-      if (heroSubRef.current) {
-        tl.from(
-          heroSubRef.current,
-          {
-            y: 20,
-            opacity: 0,
-            duration: 0.65,
-          },
-          "-=0.5"
+    animateIfSupported(
+      heroSubRef.current,
+      [
+        { opacity: 0, transform: "translateY(20px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      { duration: 650, delay: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "backwards" }
+    );
+
+    animateIfSupported(
+      heroCtasRef.current,
+      [
+        { opacity: 0, transform: "translateY(20px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      { duration: 600, delay: 480, easing: "cubic-bezier(0.34, 1.3, 0.64, 1)", fill: "backwards" }
+    );
+
+    if (heroBadgesRef.current) {
+      Array.from(heroBadgesRef.current.children).forEach((child, index) => {
+        animateIfSupported(
+          child,
+          [
+            { opacity: 0, transform: "translateY(12px)" },
+            { opacity: 1, transform: "translateY(0)" },
+          ],
+          { duration: 500, delay: 560 + index * 80, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "backwards" }
         );
-      }
-      if (heroCtasRef.current) {
-        tl.from(
-          heroCtasRef.current,
-          {
-            y: 20,
-            opacity: 0,
-            duration: 0.6,
-            ease: "back.out(1.2)",
-          },
-          "-=0.4"
-        );
-      }
-
-      if (heroBadgesRef.current) {
-        tl.from(
-          heroBadgesRef.current.children,
-          {
-            opacity: 0,
-            y: 12,
-            duration: 0.5,
-            stagger: 0.08,
-          },
-          "-=0.3"
-        );
-      }
-
-      // Sine-wave floating telemetry pills in hero
-      gsap.to(".telemetry-pill-1", {
-        y: -12,
-        duration: 2.8,
-        repeat: -1,
-        yoyo: true,
-        ease: "sine.inOut",
       });
-      gsap.to(".telemetry-pill-2", {
-        y: 10,
-        duration: 3.4,
-        repeat: -1,
-        yoyo: true,
-        ease: "sine.inOut",
-        delay: 0.5,
-      });
-      gsap.to(".telemetry-pill-3", {
-        y: -9,
-        duration: 3.0,
-        repeat: -1,
-        yoyo: true,
-        ease: "sine.inOut",
-        delay: 1,
-      });
-    }, heroSectionRef);
+    }
 
-    return () => ctx.revert();
+    const floatSpecs: Array<[string, number, number, number]> = [
+      [".telemetry-pill-1", -12, 2800, 0],
+      [".telemetry-pill-2", 10, 3400, 500],
+      [".telemetry-pill-3", -9, 3000, 1000],
+    ];
+    for (const [selector, offsetY, duration, delay] of floatSpecs) {
+      const el = root.querySelector(selector);
+      animateIfSupported(
+        el,
+        [
+          { transform: "translateY(0px)" },
+          { transform: `translateY(${offsetY}px)` },
+        ],
+        {
+          duration,
+          delay,
+          iterations: Infinity,
+          direction: "alternate",
+          easing: "ease-in-out",
+        }
+      );
+    }
+
+    return () => {
+      animations.forEach((anim) => anim.cancel());
+    };
   }, []);
 
   // Ambient Cursor Aura & 3D Depth Parallax following mouse in Hero
@@ -1014,48 +1025,60 @@ export default function LandingClient() {
     const deltaX = (x - centerX) / centerX;
     const deltaY = (y - centerY) / centerY;
 
-    gsap.to(mouseAuraRef.current, {
-      x: x - 180,
-      y: y - 180,
-      duration: 0.5,
-      ease: "power2.out",
-    });
+    mouseAuraRef.current.style.transition = "transform 500ms cubic-bezier(0.22, 1, 0.36, 1)";
+    mouseAuraRef.current.style.transform = `translate3d(${x - 180}px, ${y - 180}px, 0)`;
 
-    gsap.to(".telemetry-pill-1", { x: deltaX * 20, y: deltaY * 20, duration: 0.5, ease: "power2.out" });
-    gsap.to(".telemetry-pill-2", { x: deltaX * -22, y: deltaY * -22, duration: 0.5, ease: "power2.out" });
-    gsap.to(".telemetry-pill-3", { x: deltaX * 16, y: deltaY * 16, duration: 0.5, ease: "power2.out" });
+    const parallaxSpecs: Array<[string, number, number]> = [
+      [".telemetry-pill-1", 20, 20],
+      [".telemetry-pill-2", -22, -22],
+      [".telemetry-pill-3", 16, 16],
+    ];
+    for (const [selector, mx, my] of parallaxSpecs) {
+      const pill = heroSectionRef.current.querySelector<HTMLElement>(selector);
+      if (pill) {
+        pill.style.transition = "transform 500ms cubic-bezier(0.22, 1, 0.36, 1)";
+        pill.style.transform = `translate3d(${deltaX * mx}px, ${deltaY * my}px, 0)`;
+      }
+    }
   };
 
-  // Magnetic Button Physics
+  // Magnetic Button Physics (GPU-accelerated CSS transform)
   const handleMagneticMove = (e: React.MouseEvent<HTMLElement>) => {
     const btn = e.currentTarget;
     const rect = btn.getBoundingClientRect();
     const x = (e.clientX - rect.left - rect.width / 2) * 0.28;
     const y = (e.clientY - rect.top - rect.height / 2) * 0.28;
-    gsap.to(btn, { x, y, duration: 0.25, ease: "power2.out" });
+    btn.style.transition = "transform 250ms cubic-bezier(0.22, 1, 0.36, 1)";
+    btn.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   };
 
   const handleMagneticLeave = (e: React.MouseEvent<HTMLElement>) => {
-    gsap.to(e.currentTarget, { x: 0, y: 0, duration: 0.55, ease: "elastic.out(1, 0.45)" });
+    const btn = e.currentTarget;
+    btn.style.transition = "transform 500ms cubic-bezier(0.34, 1.56, 0.64, 1)";
+    btn.style.transform = "translate3d(0px, 0px, 0)";
   };
 
-  // Mega-menu GSAP entrance
+  // Mega-menu entrance (Web Animations API)
   useEffect(() => {
-    if (productsMenuOpen && megaMenuProductsRef.current) {
-      gsap.fromTo(
-        megaMenuProductsRef.current,
-        { opacity: 0, y: -8, scale: 0.98 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.2, ease: "power3.out" }
+    if (productsMenuOpen && megaMenuProductsRef.current && typeof megaMenuProductsRef.current.animate === "function") {
+      megaMenuProductsRef.current.animate(
+        [
+          { opacity: 0, transform: "translateY(-8px) scale(0.98)" },
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+        ],
+        { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
       );
     }
   }, [productsMenuOpen]);
 
   useEffect(() => {
-    if (resourcesMenuOpen && megaMenuResourcesRef.current) {
-      gsap.fromTo(
-        megaMenuResourcesRef.current,
-        { opacity: 0, y: -8, scale: 0.98 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.2, ease: "power3.out" }
+    if (resourcesMenuOpen && megaMenuResourcesRef.current && typeof megaMenuResourcesRef.current.animate === "function") {
+      megaMenuResourcesRef.current.animate(
+        [
+          { opacity: 0, transform: "translateY(-8px) scale(0.98)" },
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+        ],
+        { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
       );
     }
   }, [resourcesMenuOpen]);
@@ -1405,7 +1428,7 @@ export default function LandingClient() {
 
       <main>
         {/* ==========================================
-            HERO SECTION (Spacious, Firecrawl Style with GSAP)
+            HERO SECTION (Spacious, Firecrawl Style)
             ========================================== */}
         <section
           ref={heroSectionRef}
@@ -1418,7 +1441,7 @@ export default function LandingClient() {
             className="pointer-events-none absolute inset-0 z-0 h-full w-full opacity-65"
           />
 
-          {/* Ambient Mouse Glow Aura (GSAP Follower) */}
+          {/* Ambient Mouse Glow Aura */}
           <div
             ref={mouseAuraRef}
             className="pointer-events-none absolute -top-40 -left-40 size-[460px] rounded-full bg-gradient-to-br from-orange-400/20 via-rose-300/10 to-transparent blur-3xl transition-opacity duration-300"
@@ -1434,7 +1457,7 @@ export default function LandingClient() {
             }}
           />
 
-          {/* Creative Floating Technical Telemetry Badges (GSAP 3D parallax) */}
+          {/* Creative Floating Technical Telemetry Badges (3D parallax) */}
           <div className="telemetry-pill-1 pointer-events-none absolute top-12 left-4 sm:left-12 hidden md:inline-flex items-center gap-2 rounded-full border border-zinc-200/90 bg-white/95 px-3.5 py-1.5 text-[11px] font-mono text-zinc-700 shadow-md shadow-zinc-200/50 backdrop-blur-md z-10">
             <span className="size-2 rounded-full bg-[#f95721] animate-ping" />
             <span>pgvector · 1536-dim RAG</span>

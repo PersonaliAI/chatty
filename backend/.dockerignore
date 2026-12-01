@@ -1,17 +1,50 @@
-__pycache__
+# Python bytecode & caches
+__pycache__/
 *.pyc
 *.pyo
 *.pyd
+.*_cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv*/
+venv/
+
+# Local databases
+*.db
+*.sqlite3
 .db
 .sqlite3
+
+# Environment & credentials (never bake into image layers)
+.env
 .env*
 !.env.example
-.git
-.gitignore
-node_modules/
-frontend/
-load_testing/
+env.yaml
 *key*.json
 gcp-key.json
 *.pem
 credentials*.json
+*service-account*.json
+voice_agent_cli/*.env
+voice_agent_cli/*.key
+voice_agent_cli/*.json
+
+# VCS, CI, tests, docs, IDE & unrelated workspace paths
+.git
+.gitignore
+.github/
+tests/
+voice_agent_cli/tests/
+docs/
+node_modules/
+frontend/
+load_testing/
+_personaliai.code-workspace
+.vscode/
+.DS_Store
+Thumbs.db

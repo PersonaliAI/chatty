@@ -1,0 +1,173 @@
+{{- if .Values.worker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chatty.fullname" . }}-webhook-worker
+  labels:
+    {{- include "chatty.labels" . | nindent 4 }}
+    app.kubernetes.io/component: webhook-worker
+spec:
+  replicas: {{ .Values.worker.webhookWorker.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "chatty.componentSelectorLabels" (dict "context" . "component" "webhook-worker") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "chatty.labels" . | nindent 8 }}
+        app.kubernetes.io/component: webhook-worker
+    spec:
+      serviceAccountName: {{ include "chatty.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.api.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: webhook-worker
+          image: {{ include "chatty.apiImage" . }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["python", "-m", "app.workers.webhook_worker"]
+          securityContext:
+            {{- toYaml .Values.api.securityContext | nindent 12 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "chatty.configMapName" . }}
+            - secretRef:
+                name: {{ include "chatty.secretName" . }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.worker.webhookWorker.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.worker.campaignScheduler.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chatty.fullname" . }}-campaign-scheduler
+  labels:
+    {{- include "chatty.labels" . | nindent 4 }}
+    app.kubernetes.io/component: campaign-scheduler
+spec:
+  replicas: {{ .Values.worker.campaignScheduler.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "chatty.componentSelectorLabels" (dict "context" . "component" "campaign-scheduler") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "chatty.labels" . | nindent 8 }}
+        app.kubernetes.io/component: campaign-scheduler
+    spec:
+      serviceAccountName: {{ include "chatty.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.api.podSecurityContext | nindent 8 }}
+      containers:
+        - name: campaign-scheduler
+          image: {{ include "chatty.apiImage" . }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["python", "-m", "app.workers.campaign_scheduler"]
+          securityContext:
+            {{- toYaml .Values.api.securityContext | nindent 12 }}
+          env:
+            - name: CHATTY_CAMPAIGN_SCHEDULER_INTERVAL
+              value: {{ .Values.worker.campaignScheduler.intervalSeconds | quote }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "chatty.configMapName" . }}
+            - secretRef:
+                name: {{ include "chatty.secretName" . }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.worker.campaignScheduler.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+{{- if .Values.worker.eventLogWorker.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chatty.fullname" . }}-event-log-worker
+  labels:
+    {{- include "chatty.labels" . | nindent 4 }}
+    app.kubernetes.io/component: event-log-worker
+spec:
+  replicas: {{ .Values.worker.eventLogWorker.replicaCount }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "chatty.componentSelectorLabels" (dict "context" . "component" "event-log-worker") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      labels:
+        {{- include "chatty.labels" . | nindent 8 }}
+        app.kubernetes.io/component: event-log-worker
+    spec:
+      serviceAccountName: {{ include "chatty.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.api.podSecurityContext | nindent 8 }}
+      containers:
+        - name: event-log-worker
+          image: {{ include "chatty.apiImage" . }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["python", "-m", "app.workers.event_log_worker"]
+          securityContext:
+            {{- toYaml .Values.api.securityContext | nindent 12 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "chatty.configMapName" . }}
+            - secretRef:
+                name: {{ include "chatty.secretName" . }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.worker.eventLogWorker.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+{{- end }}

@@ -10,7 +10,12 @@ import hashlib
 import hmac
 import html as _html
 import os
+import re
+import time
 import uuid
+from urllib.parse import urlparse
+
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -21,7 +26,7 @@ from app.core.crypto import encrypt_secret, decrypt_secret
 from app.core.db import run_db
 from app.core.deps import require_user
 from app.core.permissions import verify_bot_permission
-from app.services.booking.payment_gateways import PaymentGatewaysService
+from app.services.booking.payment_gateways import PaymentGatewaysService, safe_gateway_id
 
 logger = logging.getLogger("chatty.routers.payment_integrations")
 
@@ -647,6 +652,7 @@ async def inbox_send_checkout_link(
         raise HTTPException(status_code=500, detail="Checkout generation failed. Please try again.")
 
     checkout_url = checkout_res["checkout_url"]
+    amount_formatted = f"${(body.amount_cents / 100):.2f} {body.currency.upper()}"
 
     # Construct the structured rich token for widget display
     token_data = {
@@ -788,13 +794,15 @@ async def list_bot_orders(
         if attributed_val and attributed_val.lower() != "all":
             q = q.eq("attributed_to", attributed_val.lower())
         if search_val and search_val.strip():
-            s = search_val.strip().replace(",", " ")
-            if hasattr(q, "or_"):
-                q = q.or_(
-                    f"title.ilike.%{s}%,customer_name.ilike.%{s}%,customer_email.ilike.%{s}%,gateway_order_id.ilike.%{s}%"
-                )
-            else:
-                q = q.ilike("title", f"%{s}%")
+            # Sanitize PostgREST .or_() filter grammar metacharacters (,().%*) before interpolation
+            s = re.sub(r"[,().%*'\"\\]+", " ", search_val).strip()
+            if s:
+                if hasattr(q, "or_"):
+                    q = q.or_(
+                        f"title.ilike.%{s}%,customer_name.ilike.%{s}%,customer_email.ilike.%{s}%,gateway_order_id.ilike.%{s}%"
+                    )
+                else:
+                    q = q.ilike("title", f"%{s}%")
         q = q.order("created_at", desc=True).range(offset_val, offset_val + limit_val - 1)
         return q.execute()
 
@@ -955,6 +963,250 @@ async def preview_order_email_template(
     return {"subject": subject, "html": html_body}
 
 
+_STRIPE_REPLAY_WINDOW_SECONDS = 300
+_PAYPAL_CERT_HOSTS = frozenset({
+    "api.paypal.com",
+    "api.sandbox.paypal.com",
+    "api-m.paypal.com",
+    "api-m.sandbox.paypal.com",
+})
+
+
+def _verify_stripe_signature(sig_header: str, raw_body: bytes, wh_secret: str) -> None:
+    """Fail-closed Stripe webhook verification with 300s replay protection."""
+    if not sig_header:
+        raise HTTPException(status_code=401, detail="Missing Stripe-Signature header")
+    ts_str = ""
+    v1_sigs: list[str] = []
+    for item in sig_header.split(","):
+        if "=" not in item:
+            continue
+        k, v = item.strip().split("=", 1)
+        if k == "t" and not ts_str:
+            ts_str = v.strip()
+        elif k == "v1" and v.strip():
+            v1_sigs.append(v.strip())
+    if not ts_str or not v1_sigs:
+        raise HTTPException(status_code=401, detail="Malformed Stripe-Signature header")
+    try:
+        ts_val = int(ts_str)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid Stripe webhook timestamp")
+    if abs(time.time() - ts_val) > _STRIPE_REPLAY_WINDOW_SECONDS:
+        raise HTTPException(status_code=401, detail="Expired Stripe webhook timestamp")
+    signed_payload = f"{ts_str}.".encode("utf-8") + raw_body
+    expected = hmac.new(wh_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected, sig) for sig in v1_sigs):
+        raise HTTPException(status_code=401, detail="Invalid Stripe webhook signature")
+
+
+async def _verify_paypal_webhook_signature(
+    *,
+    headers: Any,
+    payload: dict[str, Any],
+    integration: dict[str, Any],
+    wh_secret: str,
+) -> None:
+    """Fail-closed PayPal webhook verification via PayPal's verify-webhook-signature API."""
+    webhook_id = str(
+        (integration.get("extra_config") or {}).get("webhook_id") or wh_secret or ""
+    ).strip()
+    client_id = str(integration.get("publishable_key") or "").strip()
+    client_secret = decrypt_secret(integration.get("secret_key_encrypted") or "").strip()
+    if not webhook_id or not client_id or not client_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="PayPal webhook verification is not configured for this bot",
+        )
+
+    auth_algo = (headers.get("paypal-auth-algo") or "").strip()
+    cert_url = (headers.get("paypal-cert-url") or "").strip()
+    transmission_id = (headers.get("paypal-transmission-id") or "").strip()
+    transmission_sig = (headers.get("paypal-transmission-sig") or "").strip()
+    transmission_time = (headers.get("paypal-transmission-time") or "").strip()
+    if not all([auth_algo, cert_url, transmission_id, transmission_sig, transmission_time]):
+        raise HTTPException(status_code=401, detail="Missing PayPal webhook signature headers")
+
+    parsed_cert = urlparse(cert_url)
+    if parsed_cert.scheme != "https" or (parsed_cert.hostname or "").lower() not in _PAYPAL_CERT_HOSTS:
+        raise HTTPException(status_code=401, detail="Invalid PayPal certificate URL")
+
+    test_mode = bool(integration.get("test_mode", True))
+    try:
+        access_token = await PaymentGatewaysService._paypal_token(client_id, client_secret, test_mode)
+        base_url = PaymentGatewaysService._paypal_base(test_mode)
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.post(
+                f"{base_url}/v1/notifications/verify-webhook-signature",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "auth_algo": auth_algo,
+                    "cert_url": cert_url,
+                    "transmission_id": transmission_id,
+                    "transmission_sig": transmission_sig,
+                    "transmission_time": transmission_time,
+                    "webhook_id": webhook_id,
+                    "webhook_event": payload,
+                },
+            )
+        if res.status_code != 200 or res.json().get("verification_status") != "SUCCESS":
+            raise HTTPException(status_code=401, detail="Invalid PayPal webhook signature")
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("PayPal webhook signature verification failed", exc_info=True)
+        raise HTTPException(status_code=401, detail="PayPal webhook signature verification failed")
+
+
+async def _verify_order_paid_with_gateway(
+    *,
+    bot_id: str,
+    provider: str,
+    matched_order: dict[str, Any],
+    token: Optional[str] = None,
+    session_id: Optional[str] = None,
+    checkout_id: Optional[str] = None,
+) -> bool:
+    """Confirm payment completion directly with the gateway API server-side.
+
+    Returns True ONLY when the gateway authoritatively reports paid/COMPLETED.
+    Never marks an order succeeded on unverified query params or swallowed errors.
+    """
+    prov = (matched_order.get("provider") or provider or "").lower().strip()
+    if prov not in ("paypal", "stripe", "polar", "lemonsqueezy"):
+        return False
+
+    try:
+        pi_res = await run_db(
+            lambda: supabase.table("chatty_payment_integrations")
+            .select("*")
+            .eq("bot_id", bot_id)
+            .eq("provider", prov)
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        logger.warning("Failed to fetch payment integration during return verification", exc_info=True)
+        return False
+
+    if not (pi_res and pi_res.data):
+        return False
+    pi_row = pi_res.data[0]
+    secret_key = decrypt_secret(pi_row.get("secret_key_encrypted") or "").strip()
+    if not secret_key:
+        return False
+
+    stored_gw_id = str(matched_order.get("gateway_order_id") or "").strip()
+
+    if prov == "paypal":
+        pp_order_id = stored_gw_id or str(token or "").strip()
+        if not pp_order_id:
+            return False
+        if stored_gw_id and token and str(token).strip() != stored_gw_id:
+            return False
+        try:
+            cap_res = await PaymentGatewaysService.capture_paypal_order(
+                client_id=str(pi_row.get("publishable_key") or "").strip(),
+                client_secret=secret_key,
+                test_mode=bool(pi_row.get("test_mode", True)),
+                order_id=pp_order_id,
+            )
+            if not isinstance(cap_res, dict) or not cap_res.get("captured"):
+                return False
+            cap_data = cap_res.get("data") or {}
+            return str(cap_data.get("status") or "").upper() == "COMPLETED"
+        except Exception:
+            logger.warning("PayPal server-side capture/verification failed on return", exc_info=True)
+            return False
+
+    if prov == "stripe":
+        stripe_session_id = stored_gw_id or str(session_id or checkout_id or "").strip()
+        if not stripe_session_id:
+            return False
+        if stored_gw_id and session_id and str(session_id).strip() != stored_gw_id:
+            return False
+        try:
+            safe_sid = safe_gateway_id(stripe_session_id, "Stripe checkout session ID")
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get(
+                    f"https://api.stripe.com/v1/checkout/sessions/{safe_sid}",
+                    auth=(secret_key, ""),
+                )
+            if res.status_code != 200:
+                return False
+            data = res.json()
+            if str(data.get("payment_status") or "").lower() != "paid":
+                return False
+            expected_cents = int(matched_order.get("amount_cents") or 0)
+            actual_cents = data.get("amount_total")
+            if expected_cents > 0 and actual_cents is not None and int(actual_cents) < expected_cents:
+                return False
+            return True
+        except Exception:
+            logger.warning("Stripe server-side checkout verification failed on return", exc_info=True)
+            return False
+
+    if prov == "polar":
+        polar_checkout_id = stored_gw_id or str(checkout_id or session_id or "").strip()
+        if not polar_checkout_id:
+            return False
+        if stored_gw_id and checkout_id and str(checkout_id).strip() != stored_gw_id:
+            return False
+        try:
+            safe_cid = safe_gateway_id(polar_checkout_id, "Polar checkout ID")
+            headers = {"Accept": "application/json", "Authorization": f"Bearer {secret_key}"}
+            base_candidates = (
+                ["https://sandbox-api.polar.sh", "https://api.polar.sh"]
+                if bool(pi_row.get("test_mode", True))
+                else ["https://api.polar.sh", "https://sandbox-api.polar.sh"]
+            )
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                for base_url in base_candidates:
+                    res = await client.get(f"{base_url}/v1/checkouts/{safe_cid}", headers=headers)
+                    if res.status_code == 200:
+                        data = res.json()
+                        return str(data.get("status") or "").lower() in ("succeeded", "confirmed")
+                    if res.status_code != 401:
+                        break
+            return False
+        except Exception:
+            logger.warning("Polar server-side checkout verification failed on return", exc_info=True)
+            return False
+
+    if prov == "lemonsqueezy":
+        ls_order_id = stored_gw_id
+        if not ls_order_id:
+            return False
+        try:
+            safe_oid = safe_gateway_id(ls_order_id, "Lemon Squeezy order ID")
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.get(
+                    f"https://api.lemonsqueezy.com/v1/orders/{safe_oid}",
+                    headers={
+                        "Accept": "application/vnd.api+json",
+                        "Authorization": f"Bearer {secret_key}",
+                    },
+                )
+            if res.status_code != 200:
+                return False
+            attrs = ((res.json().get("data") or {}).get("attributes") or {})
+            if str(attrs.get("status") or "").lower() != "paid":
+                return False
+            expected_cents = int(matched_order.get("amount_cents") or 0)
+            actual_cents = attrs.get("total")
+            if expected_cents > 0 and actual_cents is not None and int(actual_cents) < expected_cents:
+                return False
+            return True
+        except Exception:
+            logger.warning("Lemon Squeezy server-side order verification failed on return", exc_info=True)
+            return False
+
+    return False
+
+
 # --- 7. PUBLIC INBOUND PAYMENT GATEWAY WEBHOOK RECEIVER ---
 @router.post("/api/bots/{bot_id}/webhooks/payments/{provider}")
 async def receive_payment_gateway_webhook(
@@ -965,6 +1217,9 @@ async def receive_payment_gateway_webhook(
     """Receive real-time payment events from Stripe, Polar.sh, Lemon Squeezy, and PayPal.
     Updates chatty_orders, confirms paid bookings, posts chat confirmation, and dispatches receipt emails."""
     prov = provider.lower().strip()
+    if prov not in ("stripe", "polar", "lemonsqueezy", "paypal"):
+        raise HTTPException(status_code=400, detail=f"Unsupported payment provider: {prov}")
+
     raw_body = await request.body()
 
     try:
@@ -972,7 +1227,7 @@ async def receive_payment_gateway_webhook(
     except Exception:
         payload = {}
 
-    # Fetch integration to check webhook secret if configured
+    # Fetch integration to verify webhook secret (fail-closed)
     pi_res = await run_db(
         lambda: supabase.table("chatty_payment_integrations")
         .select("*")
@@ -982,33 +1237,40 @@ async def receive_payment_gateway_webhook(
         .execute()
     )
     integration = pi_res.data[0] if (pi_res and pi_res.data) else {}
-    wh_secret = decrypt_secret(integration.get("webhook_secret_encrypted") or "") if integration else ""
+    wh_secret = decrypt_secret(integration.get("webhook_secret_encrypted") or "").strip() if integration else ""
 
-    # Verify HMAC signature when secret is present
-    if wh_secret:
+    # Fail-closed signature verification for every provider
+    if prov == "paypal":
+        await _verify_paypal_webhook_signature(
+            headers=request.headers,
+            payload=payload if isinstance(payload, dict) else {},
+            integration=integration,
+            wh_secret=wh_secret,
+        )
+    else:
+        if not wh_secret:
+            raise HTTPException(
+                status_code=503,
+                detail=f"{prov.capitalize()} webhook signing secret is not configured for this bot",
+            )
         if prov == "lemonsqueezy":
-            sig = request.headers.get("x-signature", "")
-            if sig:
-                expected = hmac.new(wh_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-                if not hmac.compare_digest(expected, sig):
-                    raise HTTPException(status_code=401, detail="Invalid Lemon Squeezy webhook signature")
+            sig = (request.headers.get("x-signature") or "").strip()
+            if not sig:
+                raise HTTPException(status_code=401, detail="Missing Lemon Squeezy webhook signature")
+            expected = hmac.new(wh_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, sig):
+                raise HTTPException(status_code=401, detail="Invalid Lemon Squeezy webhook signature")
         elif prov == "stripe":
-            sig_header = request.headers.get("stripe-signature", "")
-            if sig_header and "v1=" in sig_header:
-                parts = dict(item.split("=", 1) for item in sig_header.split(",") if "=" in item)
-                ts = parts.get("t", "")
-                v1 = parts.get("v1", "")
-                signed_payload = f"{ts}.{raw_body.decode('utf-8', errors='replace')}".encode("utf-8")
-                expected = hmac.new(wh_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-                if v1 and not hmac.compare_digest(expected, v1):
-                    raise HTTPException(status_code=401, detail="Invalid Stripe webhook signature")
+            _verify_stripe_signature(request.headers.get("stripe-signature") or "", raw_body, wh_secret)
         elif prov == "polar":
             from app.routers.webhooks import _verify_polar_signature
             has_sig = any(
                 request.headers.get(h)
                 for h in ("webhook-signature", "svix-signature", "x-polar-signature", "x-signature")
             )
-            if has_sig and not _verify_polar_signature(request.headers, raw_body, wh_secret):
+            if not has_sig:
+                raise HTTPException(status_code=401, detail="Missing Polar.sh webhook signature")
+            if not _verify_polar_signature(request.headers, raw_body, wh_secret):
                 raise HTTPException(status_code=401, detail="Invalid Polar.sh webhook signature")
 
     # Normalize event across Stripe, Polar.sh, Lemon Squeezy, PayPal
@@ -1312,7 +1574,9 @@ async def handle_payment_return_redirect(
     brand_color = str(email_cfg.get("receipt_brand_color") or "#f97316").strip()
 
     if is_cancel:
-        retry_url = (matched_order or {}).get("checkout_url") or "https://chatty.personaliai.com"
+        raw_retry_url = str((matched_order or {}).get("checkout_url") or "https://chatty.personaliai.com").strip()
+        parsed_retry = urlparse(raw_retry_url)
+        retry_url = raw_retry_url if parsed_retry.scheme in ("https", "http") else "https://chatty.personaliai.com"
         item_title = _html.escape(str((matched_order or {}).get("title") or "Your Order"))
         cancel_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -1341,109 +1605,119 @@ async def handle_payment_return_redirect(
 </html>"""
         return HTMLResponse(content=cancel_html, status_code=200)
 
-    # If PayPal order return, capture the approved order automatically
-    if prov == "paypal" and (token or (matched_order and matched_order.get("gateway_order_id"))):
-        pp_order_id = token or matched_order.get("gateway_order_id")
-        try:
-            pi_res = await run_db(
-                lambda: supabase.table("chatty_payment_integrations")
-                .select("*")
-                .eq("bot_id", bot_id)
-                .eq("provider", "paypal")
-                .limit(1)
-                .execute()
-            )
-            if pi_res and pi_res.data:
-                pi_row = pi_res.data[0]
-                pp_secret = decrypt_secret(pi_row.get("secret_key_encrypted") or "")
-                await PaymentGatewaysService.capture_paypal_order(
-                    client_id=pi_row.get("publishable_key") or "",
-                    client_secret=pp_secret,
-                    test_mode=bool(pi_row.get("test_mode", True)),
-                    order_id=str(pp_order_id),
-                )
-        except Exception:
-            logger.warning("Non-fatal: PayPal capture on return encountered an issue", exc_info=True)
-
+    # Never trust unverified query params on GET return: only treat the order
+    # as succeeded if it was ALREADY confirmed (e.g. via a signed webhook) OR
+    # we authoritatively verify paid/COMPLETED status directly from the gateway API.
     now_iso = datetime.now(timezone.utc).isoformat()
+    order_confirmed = False
     if matched_order:
-        existing_meta = dict(matched_order.get("metadata") or {})
-        already_notified = (
-            matched_order.get("status") == "succeeded"
-            and existing_meta.get("notified_status") == "succeeded"
-        )
-        if not already_notified:
-            existing_meta["notified_status"] = "succeeded"
-            upd_fields = {
-                "status": "succeeded",
-                "paid_at": now_iso,
-                "updated_at": now_iso,
-                "metadata": existing_meta,
-            }
-            u_res = await run_db(
-                lambda: supabase.table("chatty_orders")
-                .update(upd_fields)
-                .eq("id", matched_order["id"])
-                .execute()
+        if matched_order.get("status") == "succeeded":
+            order_confirmed = True
+        else:
+            verified_paid = await _verify_order_paid_with_gateway(
+                bot_id=bot_id,
+                provider=prov,
+                matched_order=matched_order,
+                token=token,
+                session_id=session_id,
+                checkout_id=checkout_id,
             )
-            matched_order = u_res.data[0] if (u_res and u_res.data) else {**matched_order, **upd_fields}
-
-            meeting_id = existing_meta.get("meeting_id")
-            if meeting_id:
-                try:
-                    from app.services.booking.payment_service import BookingPaymentService
-                    pay_svc = BookingPaymentService(supabase, run_db)
-                    await pay_svc.handle_payment_completed(
-                        meeting_id=str(meeting_id),
-                        payment_intent_id=str(matched_order.get("gateway_order_id") or matched_order.get("id")),
-                        amount_cents=int(matched_order.get("amount_cents") or 0),
-                    )
-                except Exception:
-                    logger.warning("Non-fatal: failed to confirm meeting on payment return", exc_info=True)
-
-            eff_sid = str(matched_order.get("session_id") or existing_meta.get("session_id") or "").strip()
-            if eff_sid:
-                amt_str = f"${(int(matched_order.get('amount_cents') or 0) / 100):.2f} {matched_order.get('currency', 'USD')}"
-                chat_msg = (
-                    f"✅ **Payment Confirmed!** Thank you for your purchase of **{matched_order.get('title', 'Order')}** "
-                    f"({amt_str}) via {str(matched_order.get('provider') or prov).capitalize()}. "
-                    "A confirmation receipt has been sent to your email."
-                )
-                try:
-                    await run_db(
-                        lambda: supabase.table("chatty_conversations")
-                        .insert({
-                            "bot_id": bot_id,
-                            "session_id": eff_sid,
-                            "role": "assistant",
-                            "content": chat_msg,
-                            "created_at": now_iso,
-                        })
+            if verified_paid:
+                order_confirmed = True
+                existing_meta = dict(matched_order.get("metadata") or {})
+                already_notified = existing_meta.get("notified_status") == "succeeded"
+                if not already_notified:
+                    existing_meta["notified_status"] = "succeeded"
+                    upd_fields = {
+                        "status": "succeeded",
+                        "paid_at": now_iso,
+                        "updated_at": now_iso,
+                        "metadata": existing_meta,
+                    }
+                    u_res = await run_db(
+                        lambda: supabase.table("chatty_orders")
+                        .update(upd_fields)
+                        .eq("id", matched_order["id"])
                         .execute()
                     )
-                except Exception:
-                    pass
+                    matched_order = u_res.data[0] if (u_res and u_res.data) else {**matched_order, **upd_fields}
 
-            try:
-                await send_order_notification_emails(
-                    order=matched_order,
-                    bot_name=bot_name,
-                    email_config=email_cfg,
-                    owner_email=owner_email,
-                )
-            except Exception:
-                logger.warning("Non-fatal: failed to send receipt email on payment return", exc_info=True)
+                    meeting_id = existing_meta.get("meeting_id")
+                    if meeting_id:
+                        try:
+                            from app.services.booking.payment_service import BookingPaymentService
+                            pay_svc = BookingPaymentService(supabase, run_db)
+                            await pay_svc.handle_payment_completed(
+                                meeting_id=str(meeting_id),
+                                payment_intent_id=str(matched_order.get("gateway_order_id") or matched_order.get("id")),
+                                amount_cents=int(matched_order.get("amount_cents") or 0),
+                            )
+                        except Exception:
+                            logger.warning("Non-fatal: failed to confirm meeting on verified payment return", exc_info=True)
 
-    display_order = matched_order or {
-        "id": order_id or "confirmed",
-        "title": "Completed Order",
-        "amount_cents": 0,
-        "currency": "USD",
-        "provider": prov,
-        "status": "succeeded",
-        "customer_name": "Valued Customer",
-        "checkout_url": "https://chatty.personaliai.com",
-    }
+                    eff_sid = str(matched_order.get("session_id") or existing_meta.get("session_id") or "").strip()
+                    if eff_sid:
+                        amt_str = f"${(int(matched_order.get('amount_cents') or 0) / 100):.2f} {matched_order.get('currency', 'USD')}"
+                        chat_msg = (
+                            f"✅ **Payment Confirmed!** Thank you for your purchase of **{matched_order.get('title', 'Order')}** "
+                            f"({amt_str}) via {str(matched_order.get('provider') or prov).capitalize()}. "
+                            "A confirmation receipt has been sent to your email."
+                        )
+                        try:
+                            await run_db(
+                                lambda: supabase.table("chatty_conversations")
+                                .insert({
+                                    "bot_id": bot_id,
+                                    "session_id": eff_sid,
+                                    "role": "assistant",
+                                    "content": chat_msg,
+                                    "created_at": now_iso,
+                                })
+                                .execute()
+                            )
+                        except Exception:
+                            pass
+
+                    try:
+                        await send_order_notification_emails(
+                            order=matched_order,
+                            bot_name=bot_name,
+                            email_config=email_cfg,
+                            owner_email=owner_email,
+                        )
+                    except Exception:
+                        logger.warning("Non-fatal: failed to send receipt email on verified payment return", exc_info=True)
+
+    if not order_confirmed:
+        item_title = _html.escape(str((matched_order or {}).get("title") or "Your Order"))
+        pending_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Payment Processing — {_html.escape(bot_name)}</title>
+</head>
+<body style="margin:0;padding:32px 16px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:480px;margin:40px auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,0.06);">
+    <div style="width:48px;height:48px;border-radius:12px;background:#eff6ff;color:#2563eb;display:inline-flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;margin-bottom:16px;">⏳</div>
+    <h1 style="margin:0 0 8px 0;font-size:20px;font-weight:800;">Confirming Your Payment</h1>
+    <p style="margin:0 0 24px 0;font-size:14px;line-height:1.6;color:#475569;">
+      We are awaiting final confirmation from the payment provider for <strong>{item_title}</strong>.
+      Once verified, your confirmation and receipt will appear automatically in your chat and email.
+    </p>
+    <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
+      <button onclick="window.close()" style="padding:12px 22px;background:{_html.escape(brand_color)};color:#ffffff;border:none;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;">Close Tab &amp; Return to Chat</button>
+    </div>
+    <p style="margin:24px 0 0;font-size:11px;color:#94a3b8;">
+      <a href="https://chatty.personaliai.com/privacy" target="_blank" rel="noopener noreferrer" style="color:#64748b;text-decoration:underline;">Privacy Policy</a> &bull;
+      <a href="https://chatty.personaliai.com/terms" target="_blank" rel="noopener noreferrer" style="color:#64748b;text-decoration:underline;">Terms of Service</a>
+    </p>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=pending_html, status_code=200)
+
+    display_order = matched_order
     _, receipt_html = render_order_status_email(
         {**display_order, "status": "succeeded"},
         bot_name=bot_name,

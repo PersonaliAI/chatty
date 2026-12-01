@@ -35,15 +35,16 @@ Supabase project.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/PersonaliAI/chatty/actions/workflows/ci.yml/badge.svg)](https://github.com/PersonaliAI/chatty/actions/workflows/ci.yml)
-[![GDPR Compliant](https://img.shields.io/badge/GDPR-100%25%20Compliant-003399?logo=shield&logoColor=ffcc00)](#-gdpr--enterprise-data-privacy)
-[![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](frontend)
+[![GDPR Ready](https://img.shields.io/badge/GDPR-Ready-003399?logo=shield&logoColor=ffcc00)](#-gdpr--enterprise-data-privacy)
+[![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)](frontend)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.11-009688?logo=fastapi&logoColor=white)](backend)
 [![Supabase](https://img.shields.io/badge/Database-Supabase-3ECF8E?logo=supabase&logoColor=white)](https://supabase.com)
 [![MCP](https://img.shields.io/badge/FastMCP-81%20Tools-8b5cf6)](#mcp-server--agent-control)
 [![Docker](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![Kubernetes](https://img.shields.io/badge/Helm-Kubernetes-326CE5?logo=kubernetes&logoColor=white)](deploy/helm/chatty)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-[Chatty Cloud (hosted)](https://chatty.personaliai.com) · [Documentation](https://docs.chatty.personaliai.com) · [Data Processing (DPA)](frontend/src/app/(legal)/dpa/page.tsx) · [Sub-processors](frontend/src/app/(legal)/subprocessors/page.tsx) · [Performance Scorecard](https://docs.chatty.personaliai.com/guides/scorecard) · [Flow Builder](https://docs.chatty.personaliai.com/guides/flow-architect) · [Widget Embed](https://docs.chatty.personaliai.com/guides/embed-widget) · [Secure customer identity](https://docs.chatty.personaliai.com/guides/human-takeover) · [Quick Start](#-quick-start-docker-compose) · [Platform Runbook](https://docs.chatty.personaliai.com/guides/self-hosting) · [MCP Server](#mcp-server--agent-control) · [AI Plugins](https://docs.chatty.personaliai.com/guides/ai-coding-plugins) · [Omnichannel](https://docs.chatty.personaliai.com/guides/omnichannel) · [WooCommerce](https://docs.chatty.personaliai.com/guides/woocommerce)
+[Chatty Cloud (hosted)](https://chatty.personaliai.com) · [Documentation](https://docs.chatty.personaliai.com) · [Data Processing (DPA)](https://chatty.personaliai.com/dpa) · [Sub-processors](https://chatty.personaliai.com/subprocessors) · [Performance Scorecard](https://docs.chatty.personaliai.com/guides/scorecard) · [Flow Builder](https://docs.chatty.personaliai.com/guides/flow-architect) · [Widget Embed](https://docs.chatty.personaliai.com/guides/embed-widget) · [Secure customer identity](https://docs.chatty.personaliai.com/guides/human-takeover) · [Quick Start](#-quick-start-docker-compose) · [Platform Runbook](https://docs.chatty.personaliai.com/guides/self-hosting) · [MCP Server](#mcp-server--agent-control) · [AI Plugins](https://docs.chatty.personaliai.com/guides/ai-coding-plugins) · [Omnichannel](https://docs.chatty.personaliai.com/guides/omnichannel) · [WooCommerce](https://docs.chatty.personaliai.com/guides/woocommerce)
 
 <br />
 <br />
@@ -185,8 +186,8 @@ All 22 core modules are captured from live production ([`chatty.personaliai.com/
 | **18** | **Voice Agent** | LiveKit WebRTC studio with active visualizer & multi-SDK code | [View 4K Image](screenshots/real-18-voice-agent.png) |
 | **19** | **FastMCP Server Hub** | 81 tools & 8 resources for Claude Desktop, Cursor, Antigravity | [View 4K Image](screenshots/real-19-mcp.png) |
 | **20** | **Developer API** | Scoped API keys (`chatty_sk_...`) & multi-language SDK snippets | [View 4K Image](screenshots/real-20-developer-api.png) |
-| **21** | **Billing & Quota** | Stripe portal, quota ledger, and affiliate referral program | [View 4K Image](screenshots/real-21-billing.png) |
-| **22** | **Agent Settings** | Strict vector grounding, PII scrubbing, and BYOK encryption | [View 4K Image](screenshots/real-22-agent-settings.png) |
+| **21** | **Billing & Quota** | Polar.sh billing portal, quota ledger, and affiliate referral program | [View 4K Image](screenshots/real-21-billing.png) |
+| **22** | **Agent Settings** | Strict vector grounding, PII scrubbing, and AES-256-GCM BYOK encryption | [View 4K Image](screenshots/real-22-agent-settings.png) |
 
 </details>
 
@@ -201,7 +202,7 @@ All 22 core modules are captured from live production ([`chatty.personaliai.com/
 - 💬 **Embeddable Chat Widget** — One `<script>` tag, streaming SSE replies, crisp vector Shadow DOM rendering on any site with zero CSS bleed.
 - 📚 **RAG Knowledge Hub** — Deep semantic retrieval powered by PostgreSQL `pgvector`, HNSW indexing, and hybrid lexical/vector search.
 - 🛠️ **Autonomous Tool-Calling** — Schedules real meetings (Google Meet, Microsoft Teams, Zoom), qualifies leads, and checks calendars.
-- 🔑 **Bring Your Own Key (BYOK)** — Free-tier Gemini by default, or per-bot OpenAI/Anthropic/Groq with AES-128 encryption.
+- 🔑 **Bring Your Own Key (BYOK)** — Free-tier Gemini by default, or per-bot OpenAI/Anthropic/OpenRouter/Groq encrypted at rest with authenticated **AES-256-GCM** (with transparent legacy Fernet decryption and zero-downtime key rotation).
 - 🤖 **81-Tool FastMCP Server** — Control the entire dashboard programmatically from Claude Desktop, Cursor, or Codex via OAuth 2.0 / API Keys (including complete Voice Agent configuration, screenshot telemetry, and autonomous workflows).
 - 📊 **5-Pillar Scorecard** — Independent A–F performance auditing across Conversion, Deflection, Accuracy, Reliability, and CSAT.
 - 🎯 **Proactive Campaigns** — Behavioral triggers (exit-intent, time-on-page, scroll-depth) with timezone-aware cadence planning.
@@ -406,7 +407,7 @@ flowchart TB
     subgraph edge["Public Edge"]
         direction LR
         tls["TLS · Domain Allowlist · Rate Limits"]:::edge
-        web["Next.js 15+ Frontend (App Router)"]:::app
+        web["Next.js 16 Frontend (App Router)"]:::app
     end
     subgraph runtime["Chatty Runtime"]
         direction LR
@@ -456,13 +457,16 @@ flowchart TB
 
 ```
 chatty/
-├── frontend/         Next.js - dashboard, embeddable widget, widget.js loader
-├── backend/          FastAPI - chat/RAG/bookings/channels/OAuth/MCP API
-│   ├── app/          Routers, core (auth/security/db helpers), schemas
-│   ├── plugins/       Google/Microsoft integrations, RAG, widget orchestration
-│   ├── supabase/      Database schema and migrations (applied in order)
-│   ├── scripts/       apply_migrations.py and other one-off ops scripts
-│   └── tests/          pytest smoke + unit tests
+├── frontend/             Next.js 16 — dashboard, embeddable widget, widget.js loader, @personaliai/react-widget SDK
+├── backend/              FastAPI — chat/RAG/bookings/channels/OAuth/FastMCP (81 tools) API
+│   ├── app/              Routers, core (JWKS/OAuth/SSRF/AES-256-GCM/metrics), services, workers, schemas
+│   ├── plugins/          Google/Microsoft/Zoom integrations, RAG pgvector, widget orchestration
+│   ├── voice_agent_cli/  LiveKit WebRTC voice worker & unit tests
+│   ├── supabase/         133 ordered SQL migrations
+│   ├── scripts/          apply_migrations.py, replay_dead_letter.py, ops scripts
+│   └── tests/            pytest smoke, security, claims-register & unit tests
+├── deploy/helm/chatty/   Production Kubernetes Helm chart (HPA, PDB, NetworkPolicy, ServiceMonitor)
+├── docs/                 Canonical Next.js MDX documentation portal (docs.chatty.personaliai.com)
 └── docker-compose.yml
 ```
 
@@ -482,9 +486,11 @@ health checks, verification, rollback, and troubleshooting, is in
 
 | Platform | Official deployment guide | Current repository status |
 |---|---|---|
-| ![Docker](https://img.shields.io/badge/Docker%20%2F%20VPS-2496ED?logo=docker&logoColor=white) | [Managed-Supabase Docker Compose](docker-compose.yml) | **Supported now** for the API + frontend; put TLS in front. |
+| ![Docker](https://img.shields.io/badge/Docker%20%2F%20VPS-2496ED?logo=docker&logoColor=white) | [Managed-Supabase Docker Compose](docker-compose.yml) | **Supported now** for the API + frontend (+ opt-in `automation` & `waha` profiles); put TLS in front. |
+| ![Kubernetes](https://img.shields.io/badge/Kubernetes%20Helm-326CE5?logo=kubernetes&logoColor=white) | [Enterprise Helm Chart](deploy/helm/chatty) | **Supported now** with HPA, PDB, NetworkPolicy, External Secrets support, and Prometheus `ServiceMonitor`. |
 | ![Railway](https://img.shields.io/badge/Railway-0B0D0E?logo=railway&logoColor=white) | [Railway Docker Compose guide](https://docs.railway.com/guides/docker-compose) | **Supported as two services**; Railway maps the API and frontend Dockerfiles separately. |
-| ![Render](https://img.shields.io/badge/Render-46E3B7?logo=render&logoColor=111827) | [`render.yaml`](render.yaml) / [Render Blueprint reference](https://render.com/docs/blueprint-spec) | **Blueprint included**; it creates the API + frontend services and prompts for secrets. |
+| ![Render](https://img.shields.io/badge/Render-46E3B7?logo=render&logoColor=111827) | [`render.yaml`](render.yaml) / [Render Blueprint reference](https://render.com/docs/blueprint-spec) | **Blueprint included**; it creates the API + frontend services with health checks and prompts for secrets. |
+| ![Google Cloud Run](https://img.shields.io/badge/Cloud%20Run-4285F4?logo=google-cloud&logoColor=white) | [`backend/DEPLOY_CLOUD_RUN.md`](backend/DEPLOY_CLOUD_RUN.md) | **Supported now** with Cloud Build `$SHORT_SHA` images and Secret Manager `--set-secrets`. |
 | ![Heroku](https://img.shields.io/badge/Heroku-430098?logo=heroku&logoColor=white) | [Heroku container runtime](https://devcenter.heroku.com/articles/container-registry-and-runtime) | **Supported as two container apps**; no full-stack Button is claimed. |
 
 For every supported application deployment keep `DEPLOYMENT_PROFILE=managed_supabase`.
@@ -495,11 +501,11 @@ For every supported application deployment keep `DEPLOYMENT_PROFILE=managed_supa
 |---|---|---|
 | [Docker](https://docs.docker.com/get-docker/) + Docker Compose | 24+ | Quick Start (recommended path) |
 | [Python](https://www.python.org/downloads/) | 3.11+ | Backend, without Docker |
-| [Node.js](https://nodejs.org/) | 20+ | Frontend, without Docker |
+| [Node.js](https://nodejs.org/) | 22+ | Frontend, without Docker |
 | [Supabase](https://supabase.com) account | free tier | Database (Postgres + Auth + Storage) |
 | [Google AI Studio](https://aistudio.google.com/apikey) API key | free tier | Default LLM (Gemini) |
 
-Everything else (WhatsApp/Slack tokens, Google/Microsoft OAuth, Lemon Squeezy billing, Sentry, Upstash Redis) is **optional** - each env var you leave blank just disables that one feature; nothing else breaks.
+Everything else (WhatsApp/Slack tokens, Google/Microsoft OAuth, Polar.sh billing, Sentry, Upstash Redis, LiveKit) is **optional** — each env var you leave blank cleanly disables that one feature; nothing else breaks.
 
 Usage and analytics stay with the deployment: self-hosted operators keep
 conversation counts, weighted AI credits, tokens, latency, and provider-cost
@@ -521,7 +527,7 @@ Deploy Chatty directly to the cloud without managing a server:
 Chatty uses a **managed-Supabase architecture** (containers run on Render/Railway, while Auth, Postgres, Storage, and Realtime stay managed in Supabase). Before or immediately after clicking deploy, complete these 3 quick steps:
 
 1. **Create a Free Supabase Project:** Go to [supabase.com](https://supabase.com), create a free project, and copy your **Project URL**, **`anon` key**, **`service_role` key**, and **Database Connection String** from Project Settings.
-2. **Apply Database Migrations:** Run the migration script once so all 67+ tables and vector schemas are initialized:
+2. **Apply Database Migrations:** Run the migration script once so all 133 ordered SQL migrations and vector schemas are initialized:
    ```bash
    cd backend && pip install psycopg2-binary
    python scripts/apply_migrations.py "postgresql://postgres:YOUR_PASSWORD@YOUR_HOST:5432/postgres"
@@ -585,11 +591,11 @@ python scripts/apply_migrations.py "postgresql://postgres:YOUR_PASSWORD@YOUR_HOS
 You should see output like:
 
 ```
-<current migration count> migration files found
+133 migration files found
   applied 20260510084430_initial_schema.sql
   applied 20260511120000_slice2_billing_and_integrations.sql
   ...
-Done - applied 67 new, skipped 0 already-applied.
+Done - applied 133 new, skipped 0 already-applied.
 ```
 
 If a migration fails partway through, the script stops and prints which file failed - fix the reported issue (usually a stale connection or an already-modified table from manual tinkering) and re-run; already-applied files are skipped automatically.
@@ -626,7 +632,9 @@ GEMINI_API_KEY=<from Step 3>
 
 # Generate each of these once with the command shown next to it:
 FUNCTION_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(32))">
-BYOK_ENCRYPTION_KEY=<python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
+BYOK_ENCRYPTION_KEY=<python -c "import secrets; print(secrets.token_urlsafe(32))">
+# Optional comma-separated previous keys for zero-downtime key rotation:
+# BYOK_ENCRYPTION_PREVIOUS_KEYS=
 ```
 
 Open `frontend/.env` and `.env` (repo root) and fill in the matching `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` (same values as above - the frontend only ever sees the public `anon` key, never `service_role`).
@@ -666,7 +674,7 @@ Each of these is opt-in - set the relevant env vars in `backend/.env` and restar
 | **Google Calendar/Gmail booking** | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Create OAuth credentials at [console.cloud.google.com/apis/credentials](https://console.cloud.google.com/apis/credentials). |
 | **Microsoft 365 booking** | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | Register an app in Azure AD. Real Teams online-meeting links, not a placeholder. |
 | **Real Zoom meeting links** | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` | Server-to-Server OAuth app in the [Zoom Marketplace](https://marketplace.zoom.us) (`meeting:write:meeting` scope). A single backend-wide credential - no per-user connect flow. Without this, bookings fall back to a placeholder link. |
-| **Billing / paid plans** | `LEMONSQUEEZY_API_KEY` + related vars | Only relevant if you're reselling access; skip entirely for internal/free use. |
+| **Billing / paid plans** | `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` + product IDs | Polar.sh Merchant of Record — only relevant if you're reselling access; skip entirely for internal/free use. |
 | **Error monitoring** | `SENTRY_DSN` | Optional - leave blank and errors just go to stdout/logs. |
 
 ### Step 8 - Production deployment without Cloud Run or Firebase App Hosting
@@ -723,7 +731,7 @@ npm run dev
 Chatty ships a full [Model Context Protocol](https://modelcontextprotocol.io) server - connect Claude, ChatGPT, or any MCP-compatible client and run the entire dashboard from a conversation instead of clicking through screens.
 
 - **Auth**: OAuth 2.0 authorization-code flow with mandatory PKCE (RFC 7636), dynamic client registration (RFC 7591), and authorization server metadata discovery (RFC 8414) - no API key to paste into a config file.
-- **Scopes**: `read`, `write`, `knowledge`, `actions`, `admin` - a client only gets what it's granted.
+- **Scopes**: `chat`, `read`, `write`, `admin` — unified with Public API keys so a client only gets what it is granted.
 - **81 tools** across 13 categories: bot lifecycle, customizer & design, visual flow builder, proactive campaigns, knowledge base & RAG, help center CMS, inbox & human takeover, leads/calendar/meetings, deflection analytics, WooCommerce store catalog sync, omnichannel escalations (Slack & WhatsApp), settings/guardrails/BYOK/team RBAC, and LiveKit Voice Studio & Screenshots.
 - **Live resources & prompts**: inspect live voice state via `chatty://bots/{bot_id}/voice-config`, live dashboard screenshots via `chatty://dashboard/screenshots`, and run guided workflows with `setup-voice-agent`, `audit-and-optimize-bot`, and `build-bot-from-brand`.
 - **Real data only** - every tool reads and writes the exact same tables the dashboard does; nothing simulated.
@@ -758,67 +766,70 @@ Every environment variable is documented inline in [`backend/.env.example`](back
 | `BYOK_ENCRYPTION_KEY` | Encrypts customer-supplied BYOK API keys at rest |
 | `GEMINI_API_KEY` | Default LLM |
 
-**Backend - optional, one per feature:** WhatsApp, Slack, Google/Microsoft OAuth (calendar booking), Zoom (Server-to-Server OAuth), transactional email (OneSignal), web crawl (Jina), billing (Lemon Squeezy), rate limiting (Upstash Redis), error monitoring (Sentry), and `CHATTY_BACKEND_URL`/`CHATTY_FRONTEND_URL` (only needed once you're deployed under your own domain - see [MCP Server & Agent Control](#mcp-server--agent-control)). Full list with setup links: [`backend/.env.example`](backend/.env.example).
+**Backend - optional, one per feature:** WhatsApp, Messenger, Instagram, TikTok, Telegram, Twilio SMS, Slack, Google/Microsoft OAuth (calendar booking), Zoom (Server-to-Server OAuth), transactional & inbound email (Resend / OneSignal), web crawl (Firecrawl + Jina fallback), billing (Polar.sh), LiveKit voice, rate limiting (Upstash Redis), Prometheus metrics (`METRICS_TOKEN`), error monitoring (Sentry), and `CHATTY_BACKEND_URL`/`CHATTY_FRONTEND_URL` (required when deployed under your own domain — see [MCP Server & Agent Control](#mcp-server--agent-control)). Full list with setup links: [`backend/.env.example`](backend/.env.example).
 
 **Frontend - required:**
 
 | Variable | Purpose |
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Must match the backend's Supabase project |
-| `NEXT_PUBLIC_BACKEND_URL` | Where the frontend calls the API - `http://localhost:8000` locally, your real backend URL in production |
+| `NEXT_PUBLIC_BACKEND_URL` | Where the frontend calls the API — `http://localhost:8000` locally, your real backend URL in production |
 
-**Frontend - optional:** billing portal (Lemon Squeezy), Firebase Analytics. Full list: [`frontend/.env.example`](frontend/.env.example).
+**Frontend - optional:** Polar.sh billing portal (`NEXT_PUBLIC_POLAR_PORTAL_URL`), Firebase Analytics, CARTO Basemaps key. Full list: [`frontend/.env.example`](frontend/.env.example).
 
 ## 🧪 Testing & CI
 
-`.github/workflows/ci.yml` runs on every push/PR to `main`:
+`.github/workflows/ci.yml`, `secret-scan.yml`, `self-host-smoke.yml`, `codeql.yml`, and `release.yml` enforce enterprise verification gates:
 
-- **Backend**: compile-check (`python -m compileall`), the full pytest suite (`backend/tests/`), and a non-blocking `pip-audit` dependency scan.
-- **Frontend**: TypeScript typecheck, ESLint, a widget design-token drift check, and a production build.
+- **Backend**: bytecode compile check, Ruff linting, Mypy typechecking, Bandit SAST (`backend/pyproject.toml`), full pytest suite (`backend/tests/` + `backend/voice_agent_cli/tests/`), and blocking `pip-audit`.
+- **Frontend & React SDK**: TypeScript typecheck, ESLint, `npm run test:all` (visitor identity, rich content, widget history, security regressions), WCAG contrast verification (`verify-contrast.mjs`), design-token snapshot check, blocking `npm audit --audit-level=high`, deterministic Playwright browser suite, production build, and `@personaliai/react-widget` SDK build + tests.
+- **Containers & Supply Chain**: Hadolint Dockerfile linting, Trivy filesystem & IaC misconfiguration scans, pinned Gitleaks (`v8.24.2`) secret scanning, live Docker Compose boot smoke verification (`/health`, `/readyz`, frontend HTTP 200), and automated multi-arch GHCR releases with CycloneDX SBOMs and SLSA provenance attestations.
 
-Run the backend suite locally:
+Run tests locally (or use `make test lint typecheck`):
 
 ```bash
 cd backend
-pip install -r requirements.txt pytest
-python -m pytest tests/ -q
+pip install -r requirements.txt pytest ruff mypy bandit pip-audit
+BYOK_ENCRYPTION_KEY="kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=" \
+  python -m pytest tests/ voice_agent_cli/tests/ -q
 ```
 
-`.github/dependabot.yml` watches pip/npm/Docker/GitHub Actions dependencies weekly.
+`.github/dependabot.yml` monitors `pip`, `npm`, `docker`, and `github-actions` across all workspaces weekly.
 
 ## 🇪🇺 GDPR & Enterprise Data Privacy
 
-Chatty is built for enterprise-grade compliance with the **EU General Data Protection Regulation (Regulation (EU) 2016/679)** and the **ePrivacy Directive (Directive 2002/58/EC)**:
+Chatty is engineered with technical and organizational safeguards aligned with the **EU General Data Protection Regulation (Regulation (EU) 2016/679)** and the **ePrivacy Directive (Directive 2002/58/EC)**:
 
-* **Automated Data Loss Prevention (DLP):** Real-time PII scrubber (`backend/app/services/pii_service.py`) automatically detects and redacts Luhn-verified credit card numbers, US Social Security numbers, exposed API/Bearer tokens, and ISO 7064 MOD 97-10 European IBAN bank accounts across the web widget and all omnichannel streams (WhatsApp, Instagram, Telegram, SMS, Email).
-* **Right to Erasure (RTBF / Art. 17):**
+* **Automated Data Loss Prevention (DLP):** Real-time PII scrubber (`backend/app/services/pii_service.py`) automatically detects and redacts Luhn-verified credit card numbers, US Social Security numbers, exposed API/Bearer tokens, and ISO 7064 MOD 97-10 European IBAN bank accounts across the web widget and all omnichannel streams (WhatsApp, Messenger, Instagram, TikTok, Telegram, SMS, Email).
+* **Right to Erasure (RTBF / Art. 17) & Data Portability (Art. 20):**
   - **Cascading Contact Erasure:** Administrative endpoint `DELETE /api/admin/inbox/contacts/{id}` executes PostgreSQL stored procedure `chatty_erase_contact()`, wiping conversation history, leads, sessions, and contact records.
+  - **Full Account Export & Deletion:** Self-service `GET /api/account/gdpr/export`, `GET /api/admin/gdpr/export`, and `POST /api/account/gdpr/delete`.
   - **Self-Service Visitor Erasure:** Website visitors can independently erase their own session data and local storage directly within the live chat widget via the trash action.
-  - **Cascade Delete on Bot Removal:** Deleting a bot (`DELETE /api/bots/{id}`) automatically cascades deletion across all 15+ child tables in PostgreSQL.
-* **Storage Limitation & Automated Retention (Art. 5(1)(e)):** Automated 90-day retention cutoff for unadopted anonymous conversations via `cron.py`, with per-bot configurable retention periods and an authenticated on-demand purge API (`POST /api/bots/{id}/retention/purge`).
+  - **Cascade Delete on Bot Removal:** Deleting a bot (`DELETE /api/bots/{id}`) automatically cascades deletion across all child tables in PostgreSQL.
+* **Storage Limitation & Automated Retention (Art. 5(1)(e)):** Automated 90-day retention cutoff for unadopted anonymous conversations, with per-bot configurable retention periods and an authenticated on-demand purge API (`POST /api/bots/{id}/retention/purge`).
 * **Cryptographic Isolation & Multi-Tenant RLS (Art. 32):**
-  - **Encryption at Rest:** Sensitive BYOK API keys, OAuth tokens, and visitor identity signing keys are encrypted at rest with Fernet (authenticated AES-128-CBC + HMAC-SHA256).
-  - **Encryption in Transit:** Mandatory TLS 1.3 encryption across all APIs and webhooks.
+  - **Encryption at Rest:** Sensitive BYOK API keys, OAuth tokens, and omnichannel/WAHA credentials are encrypted at rest with authenticated **AES-256-GCM** (`v2:` versioned envelope in `backend/app/core/crypto.py`), with transparent backward-compatible legacy **Fernet** (`gAAAA`) decryption and zero-downtime key rotation via `BYOK_ENCRYPTION_PREVIOUS_KEYS`.
+  - **Encryption in Transit:** Mandatory TLS 1.3 encryption across all APIs, WebRTC transports, and webhooks.
   - **Database Tenant Isolation:** Supabase Row-Level Security (RLS) policies isolate workspace data strictly by user ID and verified team membership.
-  - **Webhook Authentication:** Cryptographic HMAC signature verification across all omnichannel providers (Meta Graph API, Twilio, Telegram).
-* **Zero AI Foundation Model Training Guarantee:** Customer conversation turns and uploaded training documents are processed strictly in transient memory for real-time inference and are **never** used to train public foundation models (Google Vertex AI / OpenAI enterprise terms).
+  - **Webhook Authentication:** Cryptographic Standard Webhooks & HMAC signature verification across Polar.sh, Meta Graph API, TikTok, Twilio, Telegram, Slack, and WooCommerce.
+* **Zero AI Foundation Model Training Guarantee:** Customer conversation turns and uploaded training documents are processed strictly in transient memory for real-time inference and are **never** used to train public foundation models (Google Vertex AI, OpenAI, Anthropic enterprise API terms).
 * **Binding Legal Agreements:**
-  - Published [Data Processing Addendum (DPA)](frontend/src/app/(legal)/dpa/page.tsx) incorporating European Commission Standard Contractual Clauses (SCCs).
-  - Public [Sub-processor Registry](frontend/src/app/(legal)/subprocessors/page.tsx) with international transfer safeguards and SOC 2 / ISO 27001 certifications.
+  - Published [Data Processing Addendum (DPA)](https://chatty.personaliai.com/dpa) incorporating European Commission Standard Contractual Clauses (SCCs).
+  - Public [Sub-processor Registry](https://chatty.personaliai.com/subprocessors) with international transfer safeguards and SOC 2 / ISO 27001 certifications.
 
 ## 🔒 Security
 
-Found a security issue? Please **don't** open a public GitHub issue for it. Instead, use GitHub's private reporting: this repo's **Security** tab → **Report a vulnerability**. We'll respond as quickly as we can.
+Found a security issue? Please **don't** open a public GitHub issue for it. Follow [SECURITY.md](SECURITY.md) to report privately via GitHub Security Advisories or `security@personaliai.com` (RFC 9116 `/.well-known/security.txt` supported, SemVer + LTS security backport policy for current and previous minor release lines).
 
-`SUPABASE_SECRET_KEY`, `FUNCTION_SECRET`, `BYOK_ENCRYPTION_KEY`, and every OAuth/API client secret should be treated as production credentials - never commit a filled-in `.env` file (all three `.env.example` templates are already gitignored under their real names).
+`SUPABASE_SECRET_KEY`, `FUNCTION_SECRET`, `BYOK_ENCRYPTION_KEY`, and every OAuth/API client secret should be treated as production credentials — never commit a filled-in `.env` or `env.yaml` file.
 
-## 🤝 Contributing
+## 🤝 Contributing & Governance
 
-Issues and PRs welcome - this is a young project and there are rough edges. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and good first areas: additional STT/TTS provider plugins, additional channel integrations, deployment guides for platforms beyond Docker Compose, and docs.
+Issues and PRs are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) (DCO sign-off & Conventional Commits), [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAINTAINERS.md), [ROADMAP.md](ROADMAP.md), and [SUPPORT.md](SUPPORT.md).
 
 ## 📄 License
 
-MIT - see [LICENSE](LICENSE). Use it, fork it, ship it commercially - attribution appreciated but not required.
+MIT — see [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (including submodule boundaries for the GPL-2.0 WordPress plugin and optional LiveKit voice model weights).
 
 ---
 

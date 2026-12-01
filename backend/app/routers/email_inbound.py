@@ -5,8 +5,9 @@ automatically creating or updating Helpdesk tickets with email threading.
 
 from __future__ import annotations
 
-import json
 import hashlib
+import hmac
+import json
 import logging
 import os
 import re
@@ -239,21 +240,23 @@ async def disconnect_slack_integration(
 async def receive_slack_events_webhook(bot_id: str, request: Request):
     """Slack Events API endpoint (`url_verification` challenge + inbound `message`/`app_mention`)."""
     raw_body = await request.body()
+    signing_secret = os.environ.get("SLACK_SIGNING_SECRET", "").strip()
+    if not signing_secret:
+        raise HTTPException(status_code=503, detail="Slack signing secret is not configured")
+
+    ts = request.headers.get("x-slack-request-timestamp", "")
+    sig = request.headers.get("x-slack-signature", "")
+    if not verify_slack_signature(signing_secret, ts, raw_body, sig):
+        raise HTTPException(status_code=401, detail="Invalid or missing Slack signature")
+
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    # Slack URL verification handshake
+    # Slack URL verification handshake (only after cryptographic signature check)
     if payload.get("type") == "url_verification":
         return {"challenge": str(payload.get("challenge") or "")}
-
-    signing_secret = os.environ.get("SLACK_SIGNING_SECRET", "").strip()
-    if signing_secret:
-        ts = request.headers.get("x-slack-request-timestamp", "")
-        sig = request.headers.get("x-slack-signature", "")
-        if not verify_slack_signature(signing_secret, ts, raw_body, sig):
-            raise HTTPException(status_code=401, detail="Invalid Slack signature")
 
     return await handle_slack_event_payload(bot_id, payload)
 
@@ -263,11 +266,13 @@ async def receive_slack_interactions_webhook(bot_id: str, request: Request):
     """Slack Interactivity endpoint for Block Kit action buttons (`Take Over`, `Mark Resolved`)."""
     raw_body = await request.body()
     signing_secret = os.environ.get("SLACK_SIGNING_SECRET", "").strip()
-    if signing_secret:
-        ts = request.headers.get("x-slack-request-timestamp", "")
-        sig = request.headers.get("x-slack-signature", "")
-        if not verify_slack_signature(signing_secret, ts, raw_body, sig):
-            raise HTTPException(status_code=401, detail="Invalid Slack signature")
+    if not signing_secret:
+        raise HTTPException(status_code=503, detail="Slack signing secret is not configured")
+
+    ts = request.headers.get("x-slack-request-timestamp", "")
+    sig = request.headers.get("x-slack-signature", "")
+    if not verify_slack_signature(signing_secret, ts, raw_body, sig):
+        raise HTTPException(status_code=401, detail="Invalid or missing Slack signature")
 
     content_type = (request.headers.get("content-type") or "").lower()
     payload: dict[str, Any] = {}
@@ -295,10 +300,14 @@ async def receive_inbound_email(request: Request, background_tasks: BackgroundTa
     """Universal Inbound Email Webhook.
     Converts incoming customer support emails into threaded Helpdesk tickets."""
     webhook_secret = os.environ.get("INBOUND_EMAIL_WEBHOOK_SECRET", "").strip()
-    if webhook_secret:
-        auth_header = request.headers.get("x-webhook-secret") or request.headers.get("authorization", "").replace("Bearer ", "").strip()
-        if auth_header != webhook_secret:
-            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    if not webhook_secret:
+        raise HTTPException(status_code=503, detail="Inbound email webhook secret is not configured")
+    raw_auth = request.headers.get("x-webhook-secret") or request.headers.get("authorization") or ""
+    auth_candidate = raw_auth.strip()
+    if auth_candidate.lower().startswith("bearer "):
+        auth_candidate = auth_candidate[7:].strip()
+    if not auth_candidate or not hmac.compare_digest(auth_candidate, webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid or missing webhook secret")
     try:
         content_type = request.headers.get("content-type", "")
         if "application/json" in content_type:

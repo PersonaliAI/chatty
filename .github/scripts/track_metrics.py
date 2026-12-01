@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch repository metrics and update docs/assets/traction_history.json."""
+"""Fetch repository metrics and write traction_history.json outside git submodules."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ import os
 import sys
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 
 def main() -> int:
-    repo = "PersonaliAI/chatty"
+    repo = os.environ.get("GITHUB_REPOSITORY", "PersonaliAI/chatty")
     url = f"https://api.github.com/repos/{repo}"
     headers = {"User-Agent": "Chatty-Traction-Tracker"}
     token = os.environ.get("GITHUB_TOKEN")
@@ -20,10 +21,10 @@ def main() -> int:
 
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req) as resp:
-            data = json.loads(resp.read().decode())
-    except Exception as e:
-        print(f"Error fetching repo data: {e}", file=sys.stderr)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"Error fetching repo data: {exc}", file=sys.stderr)
         data = {}
 
     stars = data.get("stargazers_count", 0)
@@ -31,13 +32,15 @@ def main() -> int:
     open_issues = data.get("open_issues_count", 0)
     watchers = data.get("watchers_count", 0)
 
-    history_file = "docs/assets/traction_history.json"
-    os.makedirs("docs/assets", exist_ok=True)
-    history = []
-    if os.path.exists(history_file):
+    output_path = Path(
+        os.environ.get("TRACTION_OUTPUT_PATH", "traction_history.json")
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    history: list[dict[str, object]] = []
+    if output_path.exists():
         try:
-            with open(history_file, "r", encoding="utf-8") as f:
-                history = json.load(f)
+            history = json.loads(output_path.read_text(encoding="utf-8"))
         except Exception:
             history = []
 
@@ -50,16 +53,13 @@ def main() -> int:
         "watchers": watchers,
     }
 
-    # Update today's entry if already present, or append
     if history and history[-1].get("date") == today:
         history[-1] = entry
     else:
         history.append(entry)
 
-    with open(history_file, "w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2)
-
-    print(f"Recorded metrics for {today}: Stars={stars}, Forks={forks}")
+    output_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+    print(f"Recorded metrics for {today} -> {output_path}: Stars={stars}, Forks={forks}")
     return 0
 
 

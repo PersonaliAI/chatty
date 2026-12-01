@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import socket
 
 from app.workers.job_worker import PermanentJobError, RedisStreamWorker
@@ -238,7 +239,26 @@ async def _process_campaign_dispatch(payload: dict, *, redis_client=None) -> Non
     await mark("sent")
 
 
-async def run() -> None:
+def _install_signal_handlers(stop_event: asyncio.Event) -> None:
+    """Install SIGTERM/SIGINT handlers for graceful worker shutdown."""
+    loop = asyncio.get_running_loop()
+
+    def _request_stop(*_args) -> None:
+        if not stop_event.is_set():
+            logger.info("webhook worker received shutdown signal; finishing in-flight batch...")
+            loop.call_soon_threadsafe(stop_event.set)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            try:
+                signal.signal(sig, _request_stop)
+            except (ValueError, OSError):
+                pass
+
+
+async def run(stop_event: asyncio.Event | None = None) -> None:
     queue_url = os.environ.get("CHATTY_JOB_QUEUE_URL", "").strip()
     if not queue_url:
         raise RuntimeError("CHATTY_JOB_QUEUE_URL is required for the webhook worker")
@@ -255,6 +275,7 @@ async def run() -> None:
     stream = os.environ.get("CHATTY_WEBHOOK_STREAM", "chatty:webhooks")
     group = os.environ.get("CHATTY_WORKER_GROUP", "chatty-webhook-workers")
     max_attempts = int(os.environ.get("CHATTY_WORKER_MAX_ATTEMPTS", "5"))
+    max_concurrency = int(os.environ.get("CHATTY_WORKER_MAX_CONCURRENCY", "8"))
     pending_idle_ms = int(os.environ.get("CHATTY_WORKER_PENDING_IDLE_MS", "60000"))
     recover_count = int(os.environ.get("CHATTY_WORKER_RECOVER_COUNT", "10"))
     retry_backoff_base_seconds = float(os.environ.get("CHATTY_WORKER_RETRY_BACKOFF_BASE_SECONDS", "1"))
@@ -274,6 +295,7 @@ async def run() -> None:
         group=group,
         consumer=consumer,
         max_attempts=max_attempts,
+        max_concurrency=max_concurrency,
         pending_idle_ms=pending_idle_ms,
         recover_count=recover_count,
         retry_backoff_base_seconds=retry_backoff_base_seconds,
@@ -301,14 +323,25 @@ async def run() -> None:
         },
     )
     await worker.ensure_group()
-    logger.info("webhook worker started stream=%s group=%s consumer=%s", stream, group, consumer)
+    shutdown = stop_event or asyncio.Event()
+    if stop_event is None:
+        _install_signal_handlers(shutdown)
+    logger.info(
+        "webhook worker started stream=%s group=%s consumer=%s max_concurrency=%d",
+        stream, group, consumer, max_concurrency,
+    )
     try:
-        while True:
-            stats = await worker.run_once()
-            if stats["received"]:
-                logger.info("webhook worker batch=%s", stats)
+        while not shutdown.is_set():
+            try:
+                stats = await worker.run_once()
+                if stats["received"]:
+                    logger.info("webhook worker batch=%s", stats)
+            except asyncio.CancelledError:
+                logger.info("webhook worker cancelled; shutting down cleanly")
+                break
     finally:
         await client.aclose()
+        logger.info("webhook worker stopped cleanly")
 
 
 def main() -> None:

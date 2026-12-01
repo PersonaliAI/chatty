@@ -6,8 +6,11 @@ release cycles, and build systems remain independent.
 
 ## WordPress
 
-`wordpress/chatty-wordpress-plugin` links the official open-source Chatty
-WordPress plugin.
+`wordpress/chatty-wordpress-plugin` links the official open-source **Chatty by
+PersonaliAI** WordPress plugin (`chatty-by-personaliai`, v1.3.0+), supporting
+global floating embeds, `[chatty_widget]` / `[personaliai_chat]` shortcodes,
+self-hosted Chatty URLs, server-minted `chatty_identity_jwt` user
+identification, WooCommerce HPOS compatibility, and WordPress multisite cleanup.
 
 Clone it with submodules enabled:
 
@@ -21,9 +24,8 @@ For an existing checkout:
 git submodule update --init --recursive
 ```
 
-The iOS, Android, React Native, and Flutter SDKs are intentionally not vendored
-here. They remain separate
-projects and are integrated through their documented APIs/packages.
+The iOS, Android, React Native, and Flutter SDKs are maintained in `sdks/` and
+published through their respective package registries.
 
 ## LiveKit voice agent
 

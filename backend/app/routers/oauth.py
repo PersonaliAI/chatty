@@ -19,13 +19,18 @@ auth recommendation):
 
 from __future__ import annotations
 
+import base64
+import datetime
+import hmac
 import logging
+import os
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Form, Header, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from app.core import oauth as _oauth
+from app.core import security as _sec
 from app.core.clients import supabase
 from app.core.config import (
     CHATTY_BACKEND_URL,
@@ -55,9 +60,10 @@ _SCOPE_DESCRIPTIONS = {
     "admin": "Full access, including API key and webhook management",
 }
 
-
-
-
+_TOKEN_NO_STORE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Pragma": "no-cache",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +81,7 @@ async def oauth_authorization_server_metadata():
         "scopes_supported": list(_SCOPE_DESCRIPTIONS.keys()),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
         "code_challenge_methods_supported": ["S256"],
         "registration_endpoint": f"{_BACKEND_BASE_URL}/oauth/register",
     }
@@ -159,19 +165,50 @@ def _matches_registered_redirect(requested_uri: str, registered_uris: list[str])
     return False
 
 
+def _allow_open_dcr() -> bool:
+    return os.environ.get("OAUTH_ALLOW_OPEN_DCR", "false").strip().lower() in {"1", "true", "yes"}
+
+
+def _validate_resource_indicator(resource: Optional[str]) -> Optional[str]:
+    """RFC 8707 resource parameter validation: allow only this backend or its /mcp resource."""
+    if resource is None or not str(resource).strip():
+        return None
+    normalized = str(resource).strip().rstrip("/")
+    allowed = {
+        _BACKEND_BASE_URL.rstrip("/"),
+        _MCP_RESOURCE_URL.rstrip("/"),
+    }
+    if normalized not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail="invalid_target: resource parameter does not match an authorized resource for this server",
+        )
+    return normalized
+
+
 @router.post("/oauth/register", tags=["OAuth2"], response_model=ClientRegistrationResponse)
 async def register_client(
     body: ClientRegistrationRequest,
+    request: Request,
     authorization: Optional[str] = Header(None),
     x_initial_access_token: Optional[str] = Header(None),
 ):
+    await _sec.check_ip_rate(request, limit=20, window=3600)
+
     presented = x_initial_access_token
     if authorization and authorization.lower().startswith("bearer "):
         presented = authorization[7:].strip()
     if OAUTH_DCR_INITIAL_ACCESS_TOKEN:
-        import secrets
-        if not presented or not secrets.compare_digest(presented, OAUTH_DCR_INITIAL_ACCESS_TOKEN):
+        if not presented or not hmac.compare_digest(presented, OAUTH_DCR_INITIAL_ACCESS_TOKEN):
             raise HTTPException(status_code=401, detail="A valid initial access token is required")
+    elif not _allow_open_dcr():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Dynamic client registration is disabled. Configure OAUTH_DCR_INITIAL_ACCESS_TOKEN "
+                "or explicitly set OAUTH_ALLOW_OPEN_DCR=true."
+            ),
+        )
     if not body.redirect_uris:
         raise HTTPException(status_code=400, detail="redirect_uris is required")
     if len(body.redirect_uris) > 10:
@@ -179,7 +216,7 @@ async def register_client(
     for uri in body.redirect_uris:
         _validate_redirect_uri(uri)
 
-    is_confidential = body.token_endpoint_auth_method == "client_secret_post"
+    is_confidential = body.token_endpoint_auth_method in ("client_secret_post", "client_secret_basic")
     client_id = _oauth.new_client_id()
     client_secret = _oauth.new_client_secret() if is_confidential else None
 
@@ -197,7 +234,9 @@ async def register_client(
         client_secret=client_secret,
         client_name=row["client_name"],
         redirect_uris=body.redirect_uris,
-        token_endpoint_auth_method="client_secret_post" if is_confidential else "none",
+        token_endpoint_auth_method=(
+            body.token_endpoint_auth_method if is_confidential else "none"
+        ),
     )
 
 
@@ -217,21 +256,26 @@ async def authorize_redirect(
     state: Optional[str] = None,
     code_challenge: Optional[str] = None,
     code_challenge_method: Optional[str] = None,
+    resource: Optional[str] = None,
 ):
     if response_type != "code":
         raise HTTPException(status_code=400, detail="Only response_type=code is supported")
     if not code_challenge or code_challenge_method != "S256":
         raise HTTPException(status_code=400, detail="PKCE with S256 is required")
+    normalized_scopes = _oauth.validate_scopes(scope)
+    validated_resource = _validate_resource_indicator(resource)
     client = await _get_client_or_404(client_id)
     if not _matches_registered_redirect(redirect_uri, client["redirect_uris"]):
         raise HTTPException(status_code=400, detail="redirect_uri does not match a registered URI for this client")
     params = {
         "client_id": client_id,
         "redirect_uri": redirect_uri,
-        "scope": scope,
+        "scope": " ".join(normalized_scopes),
     }
     if state:
         params["state"] = state
+    if validated_resource:
+        params["resource"] = validated_resource
     if code_challenge:
         params["code_challenge"] = code_challenge
         params["code_challenge_method"] = code_challenge_method or "S256"
@@ -258,7 +302,7 @@ async def consent_info(
     every other /api/* route in this backend; the frontend consent page is
     responsible for redirecting to /login if there's no session yet."""
     client = await _get_client_or_404(client_id)
-    scopes = scope.split()
+    scopes = _oauth.validate_scopes(scope)
     return {
         "client_name": client["client_name"],
         "scopes": [{"id": s, "description": _SCOPE_DESCRIPTIONS.get(s, s)} for s in scopes],
@@ -276,6 +320,7 @@ async def authorize_decision(
         raise HTTPException(status_code=400, detail="redirect_uri does not match a registered URI for this client")
     if not body.code_challenge or body.code_challenge_method != "S256":
         raise HTTPException(status_code=400, detail="PKCE with S256 is required")
+    normalized_scope = " ".join(_oauth.validate_scopes(body.scope))
 
     if not body.approve:
         params = {"error": "access_denied"}
@@ -284,7 +329,6 @@ async def authorize_decision(
         return {"redirect_url": f"{body.redirect_uri}?{urlencode(params)}"}
 
     code = _oauth.new_authorization_code()
-    import datetime
     row = {
         "code": code,
         "client_id": body.client_id,
@@ -297,7 +341,7 @@ async def authorize_decision(
         # depends on this being the same id space.
         "user_id": user["auth_user_id"],
         "redirect_uri": body.redirect_uri,
-        "scope": body.scope,
+        "scope": normalized_scope,
         "code_challenge": body.code_challenge,
         "code_challenge_method": body.code_challenge_method,
         "expires_at": (datetime.datetime.now(datetime.timezone.utc)
@@ -319,6 +363,22 @@ async def authorize_decision(
 # ---------------------------------------------------------------------------
 
 
+def _extract_basic_client_creds(
+    authorization: Optional[str],
+    client_id: Optional[str],
+    client_secret: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    if authorization and authorization.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(authorization[6:].strip()).decode("utf-8")
+            if ":" in decoded:
+                basic_id, basic_secret = decoded.split(":", 1)
+                return client_id or basic_id, client_secret or basic_secret
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid Basic authorization header")
+    return client_id, client_secret
+
+
 @router.post("/oauth/token", tags=["OAuth2"])
 async def token(
     grant_type: str = Form(...),
@@ -328,20 +388,26 @@ async def token(
     client_secret: Optional[str] = Form(None),
     code_verifier: Optional[str] = Form(None),
     refresh_token: Optional[str] = Form(None),
+    resource: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
 ):
+    _validate_resource_indicator(resource)
+    eff_client_id, eff_client_secret = _extract_basic_client_creds(authorization, client_id, client_secret)
     body = TokenRequest(
         grant_type=grant_type,
         code=code,
         redirect_uri=redirect_uri,
-        client_id=client_id,
-        client_secret=client_secret,
+        client_id=eff_client_id,
+        client_secret=eff_client_secret,
         code_verifier=code_verifier,
         refresh_token=refresh_token,
     )
     if body.grant_type == "authorization_code":
-        return await _grant_authorization_code(body)
+        result = await _grant_authorization_code(body)
+        return JSONResponse(content=result, headers=_TOKEN_NO_STORE_HEADERS)
     if body.grant_type == "refresh_token":
-        return await _grant_refresh_token(body)
+        result = await _grant_refresh_token(body)
+        return JSONResponse(content=result, headers=_TOKEN_NO_STORE_HEADERS)
     raise HTTPException(status_code=400, detail=f"Unsupported grant_type: {body.grant_type}")
 
 
@@ -350,7 +416,8 @@ async def _authenticate_client(client_id: Optional[str], client_secret: Optional
         raise HTTPException(status_code=401, detail="client_id is required")
     client = await _get_client_or_404(client_id)
     if client["is_confidential"]:
-        if not client_secret or _oauth.hash_token(client_secret) != client["client_secret_hash"]:
+        expected_hash = str(client.get("client_secret_hash") or "")
+        if not client_secret or not expected_hash or not hmac.compare_digest(_oauth.hash_token(client_secret), expected_hash):
             raise HTTPException(status_code=401, detail="Invalid client credentials")
     return client
 
@@ -365,7 +432,6 @@ async def _grant_authorization_code(body: TokenRequest):
     if not code_row:
         raise HTTPException(status_code=400, detail="Invalid authorization code")
 
-    import datetime
     expires_value = code_row["expires_at"]
     expires_at = (expires_value if isinstance(expires_value, datetime.datetime)
                   else datetime.datetime.fromisoformat(str(expires_value).replace("Z", "+00:00")))
@@ -382,10 +448,16 @@ async def _grant_authorization_code(body: TokenRequest):
     if not _oauth.verify_pkce(body.code_verifier, code_row.get("code_challenge"), code_row.get("code_challenge_method")):
         raise HTTPException(status_code=400, detail="PKCE verification failed")
 
-    # Single-use: mark consumed before issuing tokens, not after - a crash
-    # between issuing and marking would otherwise let the same code be
-    # replayed to mint a second token pair.
-    await run_db(lambda: supabase.table("chatty_oauth_codes").update({"used": True}).eq("code", body.code).execute())
+    # Single-use atomic conditional update: only succeed if row was still unused.
+    consume_res = await run_db(
+        lambda: supabase.table("chatty_oauth_codes")
+        .update({"used": True})
+        .eq("code", body.code)
+        .eq("used", False)
+        .execute()
+    )
+    if not getattr(consume_res, "data", None):
+        raise HTTPException(status_code=400, detail="Authorization code has already been used")
 
     return await _oauth.issue_tokens(client_id=client["client_id"], user_id=code_row["user_id"], scope=code_row["scope"])
 
@@ -402,7 +474,6 @@ async def _grant_refresh_token(body: TokenRequest):
     if not old:
         raise HTTPException(status_code=400, detail="Invalid refresh token")
 
-    import datetime
     if old["revoked"] or old["client_id"] != client["client_id"]:
         raise HTTPException(status_code=400, detail="Refresh token is invalid or revoked")
     if old.get("refresh_expires_at"):
@@ -414,9 +485,16 @@ async def _grant_refresh_token(body: TokenRequest):
         if refresh_expires < datetime.datetime.now(datetime.timezone.utc):
             raise HTTPException(status_code=400, detail="Refresh token expired")
 
-    # Rotate: revoke the old pair, issue a fresh one - standard practice so a
-    # leaked refresh token has a bounded, single-use lifetime.
-    await run_db(lambda: supabase.table("chatty_oauth_tokens").update({"revoked": True}).eq("id", old["id"]).execute())
+    # Rotate atomically: revoke only if still active so concurrent refreshes cannot double-mint.
+    revoke_res = await run_db(
+        lambda: supabase.table("chatty_oauth_tokens")
+        .update({"revoked": True})
+        .eq("id", old["id"])
+        .eq("revoked", False)
+        .execute()
+    )
+    if not getattr(revoke_res, "data", None):
+        raise HTTPException(status_code=400, detail="Refresh token has already been rotated or revoked")
     return await _oauth.issue_tokens(client_id=client["client_id"], user_id=old["user_id"], scope=old["scope"])
 
 
@@ -429,11 +507,47 @@ async def _grant_refresh_token(body: TokenRequest):
 async def revoke_token(
     token: str = Form(...),
     token_type_hint: Optional[str] = Form(None),
+    client_id: Optional[str] = Form(None),
+    client_secret: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None),
 ):
-    # Revoking is idempotent - an unknown token is still a 200, not an
-    # error (RFC 7009 §2.2), so a client can't probe token validity via
-    # this endpoint's response code.
+    # RFC 7009 §2.1: Confidential clients must authenticate; unknown tokens still return 200.
+    eff_client_id, eff_client_secret = _extract_basic_client_creds(authorization, client_id, client_secret)
+    authenticated_client: Optional[dict[str, Any]] = None
+    if eff_client_id:
+        authenticated_client = await _authenticate_client(eff_client_id, eff_client_secret)
+
     digest = _oauth.hash_token(token)
-    await run_db(lambda: supabase.table("chatty_oauth_tokens").update({"revoked": True}).or_(
-        f"access_token_hash.eq.{digest},refresh_token_hash.eq.{digest}").execute())
+    lookup_res = await run_db(
+        lambda: supabase.table("chatty_oauth_tokens")
+        .select("id, client_id, revoked")
+        .or_(f"access_token_hash.eq.{digest},refresh_token_hash.eq.{digest}")
+        .execute()
+    )
+    rows = getattr(lookup_res, "data", None) or []
+    if not rows:
+        return {"status": "ok"}
+
+    token_row = rows[0]
+    token_client_id = token_row.get("client_id")
+    if token_client_id:
+        owner_res = await run_db(
+            lambda: supabase.table("chatty_oauth_clients")
+            .select("client_id, is_confidential, client_secret_hash")
+            .eq("client_id", token_client_id)
+            .execute()
+        )
+        owner_client = (getattr(owner_res, "data", None) or [None])[0]
+        if owner_client and owner_client.get("is_confidential"):
+            if not authenticated_client or authenticated_client.get("client_id") != token_client_id:
+                raise HTTPException(status_code=401, detail="Confidential client authentication required to revoke this token")
+        elif authenticated_client and authenticated_client.get("client_id") != token_client_id:
+            return {"status": "ok"}
+
+    await run_db(
+        lambda: supabase.table("chatty_oauth_tokens")
+        .update({"revoked": True})
+        .eq("id", token_row["id"])
+        .execute()
+    )
     return {"status": "ok"}

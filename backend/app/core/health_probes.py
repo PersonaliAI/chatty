@@ -6,6 +6,7 @@ Standardized for Kubernetes, AWS ECS, Google Cloud Run, and PagerDuty monitoring
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from typing import Any
@@ -17,6 +18,7 @@ from app.core.clients import supabase
 from app.core.config import SUPABASE_URL
 from app.core.db import run_db
 
+logger = logging.getLogger("chatty.health_probes")
 START_TIME = time.time()
 
 
@@ -42,16 +44,18 @@ async def check_database_health(timeout_sec: float = 2.5) -> dict[str, Any]:
             "latency_ms": latency,
         }
     except asyncio.TimeoutError:
+        logger.warning("Database health probe timed out after %ss", timeout_sec)
         return {
             "status": "unhealthy",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
-            "error": f"Database probe timed out after {timeout_sec}s",
+            "error": "Database probe timed out",
         }
     except Exception as exc:
+        logger.warning("Database health probe failed: %s", type(exc).__name__, exc_info=True)
         return {
             "status": "unhealthy",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
-            "error": str(exc)[:200],
+            "error": f"Database check failed ({type(exc).__name__})",
         }
 
 
@@ -86,10 +90,11 @@ async def check_redis_health(timeout_sec: float = 1.5) -> dict[str, Any]:
                 "error": f"Redis ping returned HTTP {resp.status_code}",
             }
     except Exception as exc:
+        logger.warning("Redis health probe failed: %s", type(exc).__name__, exc_info=True)
         return {
             "status": "degraded",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
-            "error": str(exc)[:200],
+            "error": f"Redis check failed ({type(exc).__name__})",
         }
 
 
@@ -111,7 +116,7 @@ async def get_deep_health_report() -> dict[str, Any]:
     breakers = CircuitBreakerRegistry.get_instance().summary()
     uptime = get_system_uptime()
 
-    is_ready = db_health["status"] in ("healthy", "unconfigured")
+    is_ready = db_health["status"] == "healthy"
     is_degraded = (
         redis_health["status"] in ("degraded", "unhealthy")
         or breakers["status"] == "degraded"

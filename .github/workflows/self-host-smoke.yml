@@ -8,24 +8,31 @@ on:
       - 'backend/**'
       - 'frontend/**'
       - 'docker-compose.yml'
+      - 'render.yaml'
+      - '.github/workflows/self-host-smoke.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'docker-compose.yml'
+      - 'render.yaml'
       - '.github/workflows/self-host-smoke.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  # Keep manual verification separate from push-triggered checks. A manual
-  # dispatch should never cancel the smoke run that protects a release push.
   group: managed-compose-smoke-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
   compose-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7.4-alpine
         ports:
           - 6379:6379
         options: >-
@@ -34,7 +41,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Create CI-only Compose environment
         shell: bash
@@ -42,11 +49,20 @@ jobs:
           cat > .ci-compose.env <<'EOF'
           NEXT_PUBLIC_SUPABASE_URL=https://ci.invalid.supabase.co
           NEXT_PUBLIC_SUPABASE_ANON_KEY=ci-publishable-key
-          NEXT_PUBLIC_BACKEND_URL=http://localhost:8000
+          NEXT_PUBLIC_BACKEND_URL=http://localhost:18000
+          NEXT_PUBLIC_DEPLOYMENT_PROFILE=managed_supabase
           BACKEND_PORT=18000
           FRONTEND_PORT=13000
           EOF
-          printf 'DEPLOYMENT_PROFILE=managed_supabase\nSUPABASE_URL=https://ci.invalid.supabase.co\nSUPABASE_SECRET_KEY=ci-secret-key\nFUNCTION_SECRET=ci-function-secret\nBYOK_ENCRYPTION_KEY=kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=\nGEMINI_API_KEY=ci-test-key\nPORT=8000\n' > backend/.env
+          cat > backend/.env <<'EOF'
+          DEPLOYMENT_PROFILE=managed_supabase
+          SUPABASE_URL=https://ci.invalid.supabase.co
+          SUPABASE_SECRET_KEY=ci-secret-key
+          FUNCTION_SECRET=ci-function-secret
+          BYOK_ENCRYPTION_KEY=kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=
+          GEMINI_API_KEY=ci-test-key
+          PORT=8000
+          EOF
           : > frontend/.env
 
       - name: Validate managed Supabase Compose contract
@@ -54,13 +70,54 @@ jobs:
           docker compose --env-file .ci-compose.env config --quiet
           services=$(docker compose --env-file .ci-compose.env config --services)
           test "$(printf '%s\n' "$services" | sort | tr '\n' ' ')" = 'backend frontend '
-          if docker compose --env-file .ci-compose.env config | grep -Eiq 'postgres|redis|seaweedfs|minio'; then
+          if printf '%s\n' "$services" | grep -Eiq 'postgres|redis|seaweedfs|minio'; then
             echo 'Managed Supabase Compose must not start a second database, queue, or object store.' >&2
             exit 1
           fi
 
+      - name: Build and boot Docker Compose stack (backend + frontend)
+        shell: bash
+        run: |
+          docker compose --env-file .ci-compose.env up -d --build --wait backend frontend
+          docker compose --env-file .ci-compose.env ps
+
+      - name: Assert backend /health, /readyz contract, and frontend HTTP 200
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Backend liveness probe must return HTTP 200
+          health_body=$(curl -fsS http://127.0.0.1:18000/health)
+          echo "Backend /health: $health_body"
+          echo "$health_body" | grep -q '"status":"ok"'
+
+          # 2. Backend /readyz must answer with the structured readiness contract
+          # (200 against a live DB, or fail-closed 503 not_ready against ci.invalid.supabase.co)
+          ready_out=$(curl -sS -w '\n%{http_code}' http://127.0.0.1:18000/readyz)
+          ready_code=$(printf '%s' "$ready_out" | tail -n1)
+          ready_body=$(printf '%s' "$ready_out" | sed '$d')
+          echo "Backend /readyz (HTTP $ready_code): $ready_body"
+          if [ "$ready_code" != "200" ] && [ "$ready_code" != "503" ]; then
+            echo "Unexpected /readyz HTTP status: $ready_code" >&2
+            exit 1
+          fi
+          echo "$ready_body" | grep -q '"service":"chatty-api"'
+
+          # 3. Frontend root route must return HTTP 200
+          frontend_code=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:13000/)
+          echo "Frontend / HTTP status: $frontend_code"
+          test "$frontend_code" = "200"
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose --env-file .ci-compose.env logs --no-color --tail=100
+
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose --env-file .ci-compose.env down -v --remove-orphans
+
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip

@@ -1,19 +1,38 @@
 name: chatty-managed-supabase
 
-# Supported self-hosting profile: move only the Chatty containers to your
-# host. Auth, Postgres, Storage, and Realtime remain in your Supabase project.
-# The retired provider-neutral stack is intentionally not included. The optional
+# Supported self-hosting profile: run only the Chatty application containers on
+# your host while Auth, Postgres, Storage, and Realtime remain in your managed
+# Supabase project. Optional automation workers (`--profile automation`) and
+# WhatsApp WAHA bridge (`--profile waha`) are opt-in and never started by default.
 services:
-  # Durable automation plane. It is opt-in so the managed Supabase profile
-  # remains compatible with deployments that already provide Redis externally.
+  # Durable automation plane (opt-in). Requires password authentication even on
+  # the internal Compose network; set REDIS_PASSWORD in your root .env file.
   automation-redis:
     image: redis:7.4-alpine
     profiles: [automation]
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - ${REDIS_PASSWORD:-change-me-local-redis}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-change-me-local-redis}
     volumes:
       - automation-redis-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -28,10 +47,14 @@ services:
       PORT: 8000
     ports:
       - "${BACKEND_PORT:-8000}:8000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test:
         - CMD-SHELL
-        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
       interval: 15s
       timeout: 5s
       retries: 5
@@ -45,10 +68,22 @@ services:
       - ./backend/.env
     environment:
       DEPLOYMENT_PROFILE: managed_supabase
-      CHATTY_JOB_QUEUE_URL: redis://automation-redis:6379/0
+      CHATTY_JOB_QUEUE_URL: redis://:${REDIS_PASSWORD:-change-me-local-redis}@automation-redis:6379/0
       CHATTY_WEBHOOK_STREAM: chatty:webhooks
       PORT: 8000
     command: ["python", "-m", "app.workers.webhook_worker"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import pathlib; cmd = pathlib.Path('/proc/1/cmdline').read_text(errors='ignore'); assert 'webhook_worker' in cmd"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     depends_on:
       automation-redis:
         condition: service_healthy
@@ -61,11 +96,23 @@ services:
       - ./backend/.env
     environment:
       DEPLOYMENT_PROFILE: managed_supabase
-      CHATTY_JOB_QUEUE_URL: redis://automation-redis:6379/0
+      CHATTY_JOB_QUEUE_URL: redis://:${REDIS_PASSWORD:-change-me-local-redis}@automation-redis:6379/0
       CHATTY_WEBHOOK_STREAM: chatty:webhooks
       CHATTY_CAMPAIGN_SCHEDULER_INTERVAL: ${CHATTY_CAMPAIGN_SCHEDULER_INTERVAL:-30}
       PORT: 8000
     command: ["python", "-m", "app.workers.campaign_scheduler"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import pathlib; cmd = pathlib.Path('/proc/1/cmdline').read_text(errors='ignore'); assert 'campaign_scheduler' in cmd"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     depends_on:
       automation-redis:
         condition: service_healthy
@@ -80,10 +127,22 @@ services:
       DEPLOYMENT_PROFILE: managed_supabase
       PORT: 8000
     command: ["python", "-m", "app.workers.event_log_worker"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import pathlib; cmd = pathlib.Path('/proc/1/cmdline').read_text(errors='ignore'); assert 'event_log_worker' in cmd"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
 
   waha:
-    image: devlikeappro/waha:latest
+    image: ${WAHA_IMAGE:-devlikeappro/waha:2025.4.1}
     profiles: [waha]
     restart: unless-stopped
     ports:
@@ -91,7 +150,19 @@ services:
     environment:
       WHATSAPP_DEFAULT_ENGINE: NOWEB
       WAHA_ZIPPER: 1
-      WAHA_DASHBOARD_ENABLED: "True"
+      WAHA_API_KEY: ${WAHA_API_KEY:?Set WAHA_API_KEY before enabling the waha profile}
+      WAHA_DASHBOARD_ENABLED: "${WAHA_DASHBOARD_ENABLED:-False}"
+      WAHA_SWAGGER_ENABLED: "${WAHA_SWAGGER_ENABLED:-False}"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3000/ping').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     volumes:
       - waha-data:/app/.sessions
 
@@ -102,7 +173,8 @@ services:
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:?Set NEXT_PUBLIC_SUPABASE_URL in .env}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:?Set NEXT_PUBLIC_SUPABASE_ANON_KEY in .env}
         NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:8000}
-        NEXT_PUBLIC_LEMON_PORTAL_URL: ${NEXT_PUBLIC_LEMON_PORTAL_URL:-}
+        NEXT_PUBLIC_DEPLOYMENT_PROFILE: ${NEXT_PUBLIC_DEPLOYMENT_PROFILE:-managed_supabase}
+        NEXT_PUBLIC_POLAR_PORTAL_URL: ${NEXT_PUBLIC_POLAR_PORTAL_URL:-}
     env_file:
       - ./frontend/.env
     environment:
@@ -110,6 +182,18 @@ services:
       PORT: 3000
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     depends_on:
       backend:
         condition: service_healthy

@@ -11,7 +11,6 @@
  */
 @import "tailwindcss";
 @source "./";
-@source "../../../src";
 
 /* Tailwind v4's default `dark:` variant follows the visitor's OS
  * prefers-color-scheme - but every `.style-*` preset's own dark variant

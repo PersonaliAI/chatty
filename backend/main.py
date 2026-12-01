@@ -38,7 +38,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import RedirectResponse, StreamingResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse, PlainTextResponse, Response
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel
@@ -73,11 +73,17 @@ from app.core.config import (
     LEMON_WEBHOOK_SECRET,
     MODEL_NAME,
     SUPABASE_URL,
+    require_function_secret,
 )
 from app.core.deps import get_monthly_token_usage, require_user
+from app.core.logging_config import setup_structured_logging
+from app.core.metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus_metrics
 from app.schemas.widget import WidgetChatResponse  # shared with /api/v1/chat (public_api, not yet split)
 
-logging.basicConfig(level=logging.INFO)
+setup_structured_logging(
+    level=getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    json_format=os.environ.get("LOG_FORMAT", "json").strip().lower() != "text",
+)
 logger = logging.getLogger("chatty")
 
 app = create_app()
@@ -90,31 +96,64 @@ async def healthcheck() -> dict[str, str]:
     return {"status": "ok", "service": "chatty-api"}
 
 
-@app.get("/ready", tags=["Operations"])
-@app.get("/health/ready", tags=["Operations"])
-async def readinesscheck() -> dict[str, Any]:
-    """Enterprise readiness contract verifying DB connectivity and circuit breakers."""
+async def _build_readiness_payload() -> tuple[dict[str, Any], bool]:
     from app.core.health_probes import check_database_health
     from app.core.circuit_breaker import CircuitBreakerRegistry
-    
+
     configured = bool(str(SUPABASE_URL or "").strip())
     db_res = await check_database_health(timeout_sec=2.0)
     breakers = CircuitBreakerRegistry.get_instance().summary()
-    is_ready = configured and db_res.get("status") in ("healthy", "unconfigured")
-    return {
+    is_ready = configured and db_res.get("status") == "healthy"
+    payload = {
         "status": "ready" if is_ready else "not_ready",
         "service": "chatty-api",
         "database": db_res.get("status", "unknown"),
         "circuits": breakers.get("status", "healthy"),
         "dependencies": {"supabase_configured": configured},
     }
+    return payload, is_ready
+
+
+@app.get("/ready", tags=["Operations"])
+@app.get("/health/ready", tags=["Operations"])
+async def readinesscheck() -> JSONResponse:
+    """Enterprise readiness contract verifying DB connectivity and circuit breakers."""
+    payload, is_ready = await _build_readiness_payload()
+    return JSONResponse(content=payload, status_code=200 if is_ready else 503)
 
 
 @app.get("/health/deep", tags=["Operations"])
-async def deep_healthcheck() -> dict[str, Any]:
-    """Deep enterprise diagnostics probe for APM / PagerDuty / Datadog synthetic monitors."""
+async def deep_healthcheck(
+    x_function_secret: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Deep enterprise diagnostics probe protected by X-Function-Secret."""
+    try:
+        configured = require_function_secret()
+    except RuntimeError:
+        configured = ""
+    _sec.verify_function_secret(x_function_secret, configured)
     from app.core.health_probes import get_deep_health_report
     return await get_deep_health_report()
+
+
+@app.get("/metrics", tags=["Operations"], response_class=PlainTextResponse)
+async def prometheus_metrics(
+    authorization: Optional[str] = Header(default=None),
+    x_function_secret: Optional[str] = Header(default=None),
+) -> PlainTextResponse:
+    """Expose Prometheus text-format operational metrics."""
+    metrics_token = os.environ.get("METRICS_TOKEN", "").strip()
+    if metrics_token:
+        bearer = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            bearer = authorization.split(" ", 1)[1].strip()
+        supplied = bearer or (x_function_secret or "").strip()
+        if not supplied or not hmac.compare_digest(supplied, metrics_token):
+            raise HTTPException(status_code=403, detail="Invalid or missing metrics token")
+    return PlainTextResponse(
+        content=render_prometheus_metrics(),
+        media_type=PROMETHEUS_CONTENT_TYPE,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -475,15 +514,17 @@ WIDGET_TOKEN_TTL = 120  # seconds
 
 
 def _mint_widget_token(bot_id: str, verified: bool) -> str:
+    secret = require_function_secret()
     payload = {"bot_id": bot_id, "verified": verified, "exp": int(time.time()) + WIDGET_TOKEN_TTL}
-    return jwt.encode(payload, FUNCTION_SECRET, algorithm="HS256")
+    return jwt.encode(payload, secret, algorithm="HS256")
 
 
 def _widget_token_verified(token: Optional[str], bot_id: str) -> bool:
     if not token:
         return False
+    secret = require_function_secret()
     try:
-        claims = jwt.decode(token, FUNCTION_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(token, secret, algorithms=["HS256"])
     except Exception:  # noqa: BLE001 - expired/invalid/tampered = unverified
         return False
     return claims.get("bot_id") == bot_id and bool(claims.get("verified"))
@@ -651,6 +692,8 @@ from app.routers import claim as _router_claim  # noqa: E402
 from app.routers import storage as _router_storage  # noqa: E402
 from app.routers import event_types as _router_event_types  # noqa: E402
 from app.routers import payment_integrations as _router_payment_integrations  # noqa: E402
+from app.routers import enterprise_iam as _router_enterprise_iam  # noqa: E402
+from app.routers import plugin_platform as _router_plugin_platform  # noqa: E402
 
 from app.routers import contact_identity as _router_contact_identity
 from app.services.contact_identity import guard_widget_session
@@ -683,6 +726,8 @@ app.include_router(_router_public_api.router)
 app.include_router(_router_oauth.router)
 app.include_router(_router_event_types.router)
 app.include_router(_router_payment_integrations.router)
+app.include_router(_router_enterprise_iam.router)
+app.include_router(_router_plugin_platform.router)
 # Full ASGI sub-app (not a FastAPI router - the MCP SDK builds its own
 # Starlette app with its own auth middleware), mounted at root so its
 # internal route (streamable_http_path, "/mcp") becomes the final path.
@@ -703,8 +748,23 @@ app.mount("/", _router_mcp.mcp_asgi_app)
 # long-lived ASGI server both papered over it locally.
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
-    async with _router_mcp.mcp.session_manager.run():
-        yield
+    from concurrent.futures import ThreadPoolExecutor
+    from app.core import db as _core_db
+
+    # If a previous test client ran lifespan shutdown in the same process,
+    # ensure the DB executor is live before serving requests.
+    if getattr(_core_db._DB_EXECUTOR, "_shutdown", False):
+        _core_db._DB_EXECUTOR = ThreadPoolExecutor(
+            max_workers=64, thread_name_prefix="chatty-db-worker"
+        )
+    try:
+        async with _router_mcp.mcp.session_manager.run():
+            yield
+    finally:
+        try:
+            _core_db._DB_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            logger.warning("Failed to shut down DB executor cleanly", exc_info=True)
 
 
 app.router.lifespan_context = _lifespan

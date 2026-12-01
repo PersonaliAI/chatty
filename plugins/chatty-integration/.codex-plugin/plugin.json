@@ -1,7 +1,7 @@
 {
   "name": "chatty-integration",
-  "version": "0.1.0",
-  "description": "Connect Codex to the hosted Chatty MCP server.",
+  "version": "2.4.0",
+  "description": "Connect AI coding agents to the Chatty Streamable HTTP FastMCP server (81 tools, 9 resources, 5 prompts).",
   "author": {
     "name": "PersonaliAI",
     "url": "https://github.com/PersonaliAI/chatty"
@@ -9,24 +9,41 @@
   "homepage": "https://chatty.personaliai.com/#mcp",
   "repository": "https://github.com/PersonaliAI/chatty",
   "license": "MIT",
-  "keywords": ["chatty", "personaliai", "mcp", "chatbot", "support", "automation"],
+  "keywords": [
+    "chatty",
+    "personaliai",
+    "mcp",
+    "fastmcp",
+    "chatbot",
+    "support",
+    "automation"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Chatty",
-    "shortDescription": "Run your Chatty dashboard through the hosted MCP server.",
-    "longDescription": "Chatty connects Codex to the same hosted Model Context Protocol server used by the Chatty dashboard, exposing bot management, knowledge, leads, inbox, campaigns, calendar scheduling, guardrails, team, billing, and GDPR operations through conversational tools.",
+    "shortDescription": "Run your Chatty dashboard through the hosted Streamable HTTP MCP server (81 tools, 9 resources, 5 prompts).",
+    "longDescription": "Chatty connects your AI coding assistant to the hosted Streamable HTTP Model Context Protocol server used by the Chatty platform, exposing 81 tools, 9 resources, and 5 prompts across bot lifecycle, widget design, RAG knowledge, help center, visual flows, campaigns, inbox, leads, calendar booking, voice agents, WooCommerce, guardrails, team, billing, and GDPR compliance.",
     "developerName": "PersonaliAI",
     "category": "Productivity",
-    "capabilities": ["MCP", "OAuth", "Bot management", "Knowledge base", "Inbox", "Calendar booking"],
+    "capabilities": [
+      "MCP",
+      "OAuth",
+      "Bot management",
+      "Knowledge base",
+      "Inbox",
+      "Calendar booking",
+      "Voice agent",
+      "5-pillar scorecard"
+    ],
     "websiteURL": "https://chatty.personaliai.com/",
     "privacyPolicyURL": "https://chatty.personaliai.com/privacy",
     "termsOfServiceURL": "https://chatty.personaliai.com/terms",
     "composerIcon": "./assets/chatty-icon.png",
     "logo": "./assets/chatty-icon.png",
     "defaultPrompt": [
-      "Audit my Chatty bot and suggest improvements.",
-      "Show my Chatty leads and inbox status.",
-      "Create a Chatty bot from this website."
+      "Audit my Chatty bot with get_bot_performance_scorecard and suggest improvements.",
+      "Show my Chatty leads and open inbox conversations.",
+      "Create a Chatty bot from this website and seed its knowledge base."
     ],
     "brandColor": "#c67139"
   },

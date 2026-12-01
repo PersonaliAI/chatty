@@ -14,6 +14,7 @@ import logging
 import os
 import re
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -23,6 +24,7 @@ from app.services.omnichannel.models import ChannelType, InboundMessage
 logger = logging.getLogger("chatty.omnichannel.sms")
 
 _TWILIO_URL = "https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
+_TWILIO_MEDIA_ALLOWED_HOSTS = frozenset({"api.twilio.com", "media.twiliocdn.com"})
 
 # Standard TCPA / CTIA keywords
 OPT_OUT_KEYWORDS = {"stop", "stopall", "unsubscribe", "cancel", "end", "quit"}
@@ -58,16 +60,30 @@ def verify_twilio_signature(
     return hmac.compare_digest(expected.strip(), signature_header.strip())
 
 
+def _is_allowed_twilio_media_url(media_url: str) -> bool:
+    """Enforce strict HTTPS allowlist for Twilio media domains before sending Basic Auth credentials."""
+    try:
+        parsed = urlparse(media_url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme == "https" and host in _TWILIO_MEDIA_ALLOWED_HOSTS
+
+
 async def download_twilio_media(
     media_url: str,
     account_sid: str = "",
     auth_token: str = "",
     max_bytes: int = 20 * 1024 * 1024,
 ) -> tuple[Optional[bytes], Optional[str]]:
-    """Download MMS media binary from Twilio, using HTTP basic auth if credentials are provided."""
-    if not media_url or not media_url.startswith(("http://", "https://")):
+    """Download MMS media binary from Twilio, strictly allowlisting Twilio HTTPS hosts
+    before attaching HTTP Basic Auth credentials and disabling redirect following."""
+    if not media_url or not isinstance(media_url, str):
         return None, None
     safe_media_url = media_url.replace("\r", "").replace("\n", "")[:200]
+    if not _is_allowed_twilio_media_url(media_url):
+        logger.warning("Blocked non-Twilio or non-HTTPS media URL: %s", safe_media_url)
+        return None, None
     try:
         await ssrf.assert_safe_url_async(media_url)
     except Exception:
@@ -75,7 +91,7 @@ async def download_twilio_media(
         return None, None
     auth = (account_sid, auth_token) if (account_sid and auth_token) else None
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
             resp = await ssrf.request_async(client, "GET", media_url, auth=auth)
             if resp.status_code in (401, 403) and auth:
                 resp = await ssrf.request_async(client, "GET", media_url)

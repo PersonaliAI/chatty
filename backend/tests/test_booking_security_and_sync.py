@@ -414,8 +414,12 @@ async def test_widget_booking_cancel_success():
 
 @pytest.mark.anyio
 async def test_widget_booking_active_retrieval():
-    """Verify GET /api/widget/booking/active retrieves active scheduled meetings."""
-    with patch("app.routers.widget.run_db") as mock_db:
+    """Verify GET /api/widget/booking/active rejects unverified email with 401
+    and retrieves active scheduled meetings when presented a signed booking token."""
+    from app.routers.widget import _sign_booking_token
+
+    with patch("app.routers.widget.run_db") as mock_db, \
+         patch("app.routers.widget.FUNCTION_SECRET", "test-booking-secret-32-bytes-min"):
         mock_active_meeting = MagicMock(data=[{
             "id": "meet-active-1",
             "bot_id": "bot-active-1",
@@ -431,7 +435,19 @@ async def test_widget_booking_active_retrieval():
         }])
         mock_db.return_value = mock_active_meeting
 
-        res = await widget_booking_active(bot_id="bot-active-1", email="active@company.com")
+        # Bare unverified email without signed booking token or verified session MUST fail with 401
+        with pytest.raises(HTTPException) as exc_info:
+            await widget_booking_active(bot_id="bot-active-1", email="active@company.com")
+        assert exc_info.value.status_code == 401
+
+        # Signed booking token proves ownership of the meeting and succeeds
+        token = _sign_booking_token("bot-active-1", "meet-active-1", "active@company.com")
+        assert token
+        res = await widget_booking_active(
+            bot_id="bot-active-1",
+            email="active@company.com",
+            booking_token=token,
+        )
         assert res["has_active"] is True
         assert res["meeting"]["id"] == "meet-active-1"
         assert res["meeting"]["attendee_name"] == "Active Attendee"

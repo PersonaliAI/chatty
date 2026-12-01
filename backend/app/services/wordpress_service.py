@@ -19,6 +19,7 @@ import hmac
 import html
 import logging
 import re
+import secrets
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -206,7 +207,7 @@ async def save_integration(
     now_iso = datetime.now(timezone.utc).isoformat()
     webhook_secret_plain = _unprotect(existing_wp.get("webhook_secret"))
     if not webhook_secret_plain:
-        webhook_secret_plain = hashlib.sha256(f"wp:{bot_id}:{base_url}:{now_iso}".encode("utf-8")).hexdigest()[:32]
+        webhook_secret_plain = secrets.token_hex(32)
 
     app_pass_to_store = existing_wp.get("app_password")
     if app_password is not None and str(app_password).strip():

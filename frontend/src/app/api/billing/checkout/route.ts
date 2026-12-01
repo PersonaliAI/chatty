@@ -1,9 +1,47 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { SELF_HOST_MODE } from "@/lib/deployment";
+import { resolvePublicOrigin } from "@/lib/safe-url";
 
 const POLAR_LIVE_API = "https://api.polar.sh/v1";
 const POLAR_SANDBOX_API = "https://sandbox-api.polar.sh/v1";
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 15;
+const RATE_LIMIT_MAX_KEYS = 2_000;
+const checkoutRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  return "unknown";
+}
+
+function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const existing = checkoutRateBuckets.get(ip);
+  if (!existing || existing.resetAt <= now) {
+    if (checkoutRateBuckets.size >= RATE_LIMIT_MAX_KEYS) {
+      // Evict oldest entry to keep memory strictly bounded
+      const oldestKey = checkoutRateBuckets.keys().next().value;
+      if (oldestKey !== undefined) checkoutRateBuckets.delete(oldestKey);
+    }
+    checkoutRateBuckets.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= RATE_LIMIT_MAX_REQUESTS) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const PRODUCT_IDS: Record<string, Record<"monthly" | "yearly", string | undefined>> = {
   hobby: {
@@ -33,6 +71,14 @@ function cleanReferralCode(value: unknown): string | undefined {
 }
 
 export async function POST(request: Request) {
+  const rate = checkRateLimit(getClientIp(request));
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many checkout requests. Please try again shortly." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } },
+    );
+  }
+
   const b = await request.json().catch(() => ({}));
   const plan = typeof b.plan === "string" ? b.plan.toLowerCase() : "";
   const interval = b.interval === "yearly" ? "yearly" : "monthly";
@@ -48,40 +94,26 @@ export async function POST(request: Request) {
   let email: string | undefined;
   let userId: string | undefined;
   try {
-    if (SELF_HOST_MODE) {
-      const token = request.headers.get("cookie")?.match(/(?:^|;\s*)chatty_self_host_token=([^;]+)/)?.[1];
-      const backend = process.env.SELF_HOST_BACKEND_URL;
-      if (!token || !backend) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-      const profile = await fetch(`${backend.replace(/\/$/, "")}/api/user/profile`, {
-        headers: { Authorization: `Bearer ${decodeURIComponent(token)}` },
-        cache: "no-store",
-      });
-      if (!profile.ok) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-      const user = await profile.json();
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
       email = user.email ?? undefined;
-      userId = user.auth_user_id || user.id;
-    } else {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        email = user.email ?? undefined;
-        userId = user.id;
-        if (affiliateRef) {
-          await supabase
-            .from("users")
-            .update({
-              initial_referrer_code: affiliateRef,
-              initial_utm_source: clean(referral.utm_source) || "affiliate",
-              initial_utm_medium: clean(referral.utm_medium),
-              initial_utm_campaign: clean(referral.utm_campaign),
-              initial_landing_page: clean(referral.landing_page, 500),
-              referred_at: clean(referral.captured_at) || new Date().toISOString(),
-            })
-            .eq("auth_user_id", user.id)
-            .is("initial_referrer_code", null);
-        }
+      userId = user.id;
+      if (affiliateRef) {
+        await supabase
+          .from("users")
+          .update({
+            initial_referrer_code: affiliateRef,
+            initial_utm_source: clean(referral.utm_source) || "affiliate",
+            initial_utm_medium: clean(referral.utm_medium),
+            initial_utm_campaign: clean(referral.utm_campaign),
+            initial_landing_page: clean(referral.landing_page, 500),
+            referred_at: clean(referral.captured_at) || new Date().toISOString(),
+          })
+          .eq("auth_user_id", user.id)
+          .is("initial_referrer_code", null);
       }
     }
   } catch {
@@ -99,12 +131,8 @@ export async function POST(request: Request) {
     ...(clean(referral.landing_page, 500) ? { landing_page: clean(referral.landing_page, 500)! } : {}),
   };
 
-  let origin = "https://chatty.personaliai.com";
-  try {
-    origin = new URL(request.url).origin || origin;
-  } catch {
-    /* keep default */
-  }
+  // Always prefer NEXT_PUBLIC_SITE_URL (with safe fallback) over raw request.url
+  const origin = resolvePublicOrigin(request.headers, request.url);
 
   const body = {
     products: [productId],
@@ -113,29 +141,23 @@ export async function POST(request: Request) {
     ...(Object.keys(custom).length ? { metadata: custom } : {}),
   };
 
-  const isSandboxPref = (process.env.POLAR_ENVIRONMENT || "").trim().toLowerCase() === "sandbox";
-  const baseCandidates = isSandboxPref
-    ? [POLAR_SANDBOX_API, POLAR_LIVE_API]
-    : [POLAR_LIVE_API, POLAR_SANDBOX_API];
+  // Strictly route to the explicitly configured Polar environment — never fall
+  // back from live to sandbox (which would transmit a production token to sandbox).
+  const isSandbox = (process.env.POLAR_ENVIRONMENT || "").trim().toLowerCase() === "sandbox";
+  const baseUrl = isSandbox ? POLAR_SANDBOX_API : POLAR_LIVE_API;
 
-  let res: Response | null = null;
-  for (const baseUrl of baseCandidates) {
-    res = await fetch(`${baseUrl}/checkouts/`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${polarToken}`,
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-    if (res.status !== 401 && res.status !== 404) {
-      break;
-    }
-  }
+  const res = await fetch(`${baseUrl}/checkouts/`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${polarToken}`,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
 
-  if (!res || !res.ok) {
-    const err = res ? await res.json().catch(() => ({})) : {};
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
     console.error("Polar checkout error:", err);
     return NextResponse.json({ error: "Checkout creation failed" }, { status: 502 });
   }

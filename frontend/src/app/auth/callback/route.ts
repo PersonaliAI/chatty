@@ -1,29 +1,18 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { SELF_HOST_MODE } from '@/lib/deployment'
-
-function publicOrigin(request: Request, fallback: string): string {
-  // Firebase/App Hosting can supply an internal forwarded host during a
-  // rollout. Prefer the canonical public origin so OAuth never exchanges a
-  // code on one hostname and redirects the session to another.
-  const configured = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL;
-  if (configured) return configured.replace(/\/$/, "");
-  const proto = request.headers.get('x-forwarded-proto') ?? 'https'
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host')
-  if (host) return `${proto}://${host}`
-  return fallback
-}
+import { resolvePublicOrigin, safeRelativePath } from '@/lib/safe-url'
 
 export async function GET(request: Request) {
   const url = new URL(request.url)
+  const origin = resolvePublicOrigin(request.headers, url.origin)
+  const requestedNext = url.searchParams.get('next')
+  const target = safeRelativePath(requestedNext, '/dashboard')
+
   if (SELF_HOST_MODE) {
-    const next = url.searchParams.get('next') ?? '/dashboard'
-    const target = next.startsWith('/') ? next : '/dashboard'
-    return NextResponse.redirect(`${url.origin}/login?next=${encodeURIComponent(target)}`)
+    return NextResponse.redirect(`${origin}/login?next=${encodeURIComponent(target)}`)
   }
   const code = url.searchParams.get('code')
-  const requestedNext = url.searchParams.get('next') ?? '/dashboard'
-  const origin = publicOrigin(request, url.origin)
 
   if (!code) {
     return NextResponse.redirect(`${origin}/auth/auth-code-error?reason=missing_code`)
@@ -55,7 +44,6 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/auth/auth-code-error?reason=${reason}`)
   }
 
-  const target = requestedNext.startsWith('/') ? requestedNext : '/dashboard'
   const user = data?.user
   const hasOnboarded = Boolean(
     user?.user_metadata?.onboarding_completed ||

@@ -80,8 +80,8 @@ TAB_EQUIVALENTS: dict[str, set[str]] = {
     "webhooks": {"webhooks", "developer", "mcp"},
     "developer": {"webhooks", "developer"},
     "mcp": {"webhooks", "mcp"},
-    "byok": {"byok", "settings"},
-    "settings": {"settings", "byok"},
+    "byok": {"byok"},
+    "settings": {"settings"},
     "voice": {"voice", "settings"},
     "calendar": {"meetings"},
     "meetings": {"meetings", "calendar"},
@@ -94,6 +94,14 @@ def default_permissions_for_role(role: str) -> list[str]:
 
 
 async def get_bot_role_and_permissions(bot_id: str, user: dict[str, Any]) -> tuple[str, list[str]]:
+    if user.get("auth_type") == "api_key":
+        principal_bot_id = user.get("principal_bot_id")
+        if principal_bot_id and str(principal_bot_id) != str(bot_id):
+            raise HTTPException(
+                status_code=403,
+                detail="This API key is only authorized for its assigned bot",
+            )
+
     auth_id = user.get("auth_user_id") or user.get("user_id") or user.get("id")
     owned = await run_db(lambda: supabase.table("chatty_bots").select("id").eq(
         "id", bot_id).eq("user_id", auth_id).execute())
@@ -103,7 +111,7 @@ async def get_bot_role_and_permissions(bot_id: str, user: dict[str, Any]) -> tup
     email = (user.get("email") or "").strip().lower()
     if email:
         members = await run_db(lambda: supabase.table("chatty_team_members").select(
-            "role, permissions").eq("bot_id", bot_id).ilike("email", email).limit(1).execute())
+            "role, permissions").eq("bot_id", bot_id).eq("email", email.lower()).limit(1).execute())
         if members.data:
             row = members.data[0]
             role = row.get("role") or "agent"
@@ -130,7 +138,28 @@ async def verify_bot_permission(
 
     target_tab = required_tab or tab or "settings"
     role, permissions = await get_bot_role_and_permissions(bot_id, user)
-    if role == "owner" or target_tab in permissions:
+    if role == "owner":
+        return role
+    # Strictly enforce owner-only tabs BEFORE checking tab permissions or TAB_EQUIVALENTS.
+    # `byok` is strictly owner-only; `billing` is permitted for `owner` and `billing_manager`.
+    if target_tab == "byok":
+        raise HTTPException(
+            status_code=403,
+            detail="Only the bot owner can access 'byok' for this bot",
+        )
+    if target_tab == "billing":
+        if role == "billing_manager" and "billing" in permissions:
+            return role
+        raise HTTPException(
+            status_code=403,
+            detail="Only the bot owner or a billing manager can access 'billing' for this bot",
+        )
+    if target_tab in OWNER_ONLY_TABS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only the bot owner can access '{target_tab}' for this bot",
+        )
+    if target_tab in permissions:
         return role
     equivalents = TAB_EQUIVALENTS.get(target_tab, set())
     if any(eq in permissions for eq in equivalents):

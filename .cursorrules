@@ -1,20 +1,23 @@
 # Chatty AI Platform Rules for Cursor
 
-You are an expert AI assistant working on Chatty by PersonaliAI — an open-source AI customer support platform (Chat widget + MCP Server).
+You are an expert AI assistant working on Chatty by PersonaliAI — an open-source AI customer support platform (Next.js frontend, FastAPI backend, Shadow-DOM widget, LiveKit voice agent, and Streamable HTTP FastMCP server).
 
-## Tech Stack
-- Backend: Python 3.11, FastAPI, Supabase PostgREST, pgvector, Pydantic v2
-- Frontend: Next.js 16 (App Router), React 19, Tailwind CSS v4
-- Database: Managed Supabase Postgres with Row-Level Security (RLS)
-- Agent Control: Model Context Protocol (FastMCP) with OAuth 2.0 PKCE
+## Tech Stack & Repo Layout
+- **Backend (`backend/app/`)**: Python 3.11+, FastAPI, Supabase PostgREST, `pgvector`, Pydantic v2.
+- **Frontend (`frontend/`)**: Next.js 16 (App Router), React 19, Tailwind CSS v4, widget loader in `frontend/public/widget.js`.
+- **Database**: Managed Supabase Postgres with Row-Level Security (RLS).
+- **MCP Server (`backend/app/routers/mcp.py`)**: FastMCP ASGI sub-app (`mcp.streamable_http_app()`) mounted at `/mcp` over **Streamable HTTP** with OAuth 2.0 PKCE.
+- **WordPress Plugin**: `integrations/wordpress/chatty-wordpress-plugin/` (`chatty-by-personaliai`).
 
-## Key Capabilities & Tools
-- 55 MCP tools in `backend/app/routers/mcp.py`
-- 5-Pillar Scorecard Auditor: `GET /api/admin/analytics/scorecard` and `scripts/audit_bot.py`
-- Bot Templates in `templates/*.json` imported via `scripts/import_template.py`
-- Case Studies in `case_studies/*/SCORECARD.md`
+## Key Capabilities & Verified Entry Points
+- **81 MCP tools, 9 MCP resources, and 5 MCP prompts** in `backend/app/routers/mcp.py` (see `.cursor/rules/chatty.mdc` and `plugins/chatty-integration/skills/chatty/SKILL.md` for the full verified tool list).
+- **5-Pillar Scorecard Auditor**: `GET /api/admin/analytics/scorecard?bot_id=<UUID>&days=30` (`backend/app/routers/analytics.py`), MCP tool `get_bot_performance_scorecard`, and MCP resource `chatty://bots/{bot_id}/scorecard`.
+- **Industry Starter Templates**: `templates/*.json` (`ecommerce-store.json`, `healthcare-clinic.json`, `real-estate-agency.json`, `restaurant-hospitality.json`, `saas-customer-support.json`) — applied via MCP (`create_chatbot`, `customize_widget_styling`, `configure_lead_capture`, `configure_guardrails`, `add_chatbot_knowledge`) or the Admin REST API.
+- **Reference 5-Pillar Scorecards**: `case_studies/*/SCORECARD.md`.
 
-## Security First
-- Never commit credentials (`SUPABASE_SECRET_KEY`, `FUNCTION_SECRET`, `BYOK_ENCRYPTION_KEY`).
-- Always run queries through `app.core.db.run_db` to offload blocking PostgREST calls to threadpool.
-- Verify bot ownership and role permissions via `app.core.permissions.get_bot_role_and_permissions`.
+## Security & Safety First
+- Never commit or leak credentials (`SUPABASE_SECRET_KEY`, `FUNCTION_SECRET`, `BYOK_ENCRYPTION_KEY`, `LIVEKIT_API_SECRET`, or identity signing secrets).
+- Always run blocking PostgREST calls through `app.core.db.run_db`.
+- Always verify bot ownership and role permissions via `app.core.permissions.get_bot_role_and_permissions` (or `app.core.oauth.require_bot_access` in MCP).
+- Enforce outbound SSRF checks via `app.core.ssrf` and PII redaction via `app.services.pii_service`.
+- Always ask for explicit user confirmation before executing destructive or credential-mutating MCP tools (`delete_chatbot`, `purge_bot_knowledge`, `delete_campaign`, `delete_webhook_subscription`, `revoke_api_key`, `configure_byok`).

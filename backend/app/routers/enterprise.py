@@ -9,7 +9,9 @@ from pydantic import BaseModel
 
 from app.core.clients import supabase
 from app.core.db import run_db
-from app.routers.bots import get_bot_role_and_permissions, require_user
+from app.core.deps import require_user
+from app.core.permissions import verify_bot_permission
+from app.core.security import _client_ip
 from app.services.enterprise import (
     AuditService,
     CheckpointService,
@@ -40,6 +42,14 @@ class MoveDealPayload(BaseModel):
     lost_reason: Optional[str] = None
 
 
+def _reject_viewer_write(role: str, action: str) -> None:
+    if role == "viewer":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Read-only role 'viewer' is not permitted to {action}",
+        )
+
+
 # ---------------------------------------------------------------------------
 # 1. Kanban Pipeline & Deals
 # ---------------------------------------------------------------------------
@@ -50,7 +60,7 @@ async def get_kanban_board(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Return complete Kanban board payload with stages and deal cards."""
-    await get_bot_role_and_permissions(bot_id, user)
+    await verify_bot_permission(bot_id, user, "leads")
     board = await PipelineService.get_kanban_board(bot_id, pipeline_id)
     return {"ok": True, "board": board}
 
@@ -62,7 +72,8 @@ async def create_deal(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Create a new deal in a pipeline stage."""
-    await get_bot_role_and_permissions(payload.bot_id, user)
+    role = await verify_bot_permission(payload.bot_id, user, "leads")
+    _reject_viewer_write(role, "create deals")
     deal = await PipelineService.create_deal(
         bot_id=payload.bot_id,
         pipeline_id=payload.pipeline_id,
@@ -83,7 +94,7 @@ async def create_deal(
         user_id=user["auth_user_id"],
         actor_email=user.get("email"),
         diff={"title": payload.title, "value_cents": payload.value_cents},
-        ip_address=request.client.host if request.client else None,
+        ip_address=_client_ip(request),
     )
     return {"ok": True, "deal": deal}
 
@@ -95,13 +106,15 @@ async def move_deal(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
-    """Move deal to another Kanban stage."""
-    await get_bot_role_and_permissions(payload.bot_id, user)
+    """Move deal to another Kanban stage (strictly tenant-scoped by bot_id)."""
+    role = await verify_bot_permission(payload.bot_id, user, "leads")
+    _reject_viewer_write(role, "move deals")
     moved = await PipelineService.move_deal_stage(
         deal_id=deal_id,
         new_stage_id=payload.new_stage_id,
         status=payload.status,
         lost_reason=payload.lost_reason,
+        bot_id=payload.bot_id,
     )
     if not moved:
         raise HTTPException(status_code=404, detail="Deal not found")
@@ -114,7 +127,7 @@ async def move_deal(
         user_id=user["auth_user_id"],
         actor_email=user.get("email"),
         diff={"new_stage_id": payload.new_stage_id, "status": payload.status, "lost_reason": payload.lost_reason},
-        ip_address=request.client.host if request.client else None,
+        ip_address=_client_ip(request),
     )
     return {"ok": True, "moved": True}
 
@@ -129,7 +142,7 @@ async def get_session_checkpoint(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Retrieve structured commitments, objections, and rolling summaries for a session."""
-    await get_bot_role_and_permissions(bot_id, user)
+    await verify_bot_permission(bot_id, user, "inbox")
     checkpoint = await CheckpointService.get_checkpoint(bot_id, session_id)
     return {"ok": True, "checkpoint": checkpoint or {}}
 
@@ -145,13 +158,13 @@ async def get_event_log(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Inspect event outbox telemetry, delivery status, and dead letter events."""
-    await get_bot_role_and_permissions(bot_id, user)
+    await verify_bot_permission(bot_id, user, "developer")
     query = (
         supabase.table("chatty_event_log")
         .select("*")
         .eq("bot_id", bot_id)
         .order("created_at", desc=True)
-        .limit(min(limit, 100))
+        .limit(min(max(limit, 1), 100))
     )
     if status:
         query = query.eq("status", status)
@@ -166,11 +179,12 @@ async def replay_dead_letter_event(
     bot_id: str = Query(...),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
-    """Replay a failed/dead-lettered event from the outbox."""
-    await get_bot_role_and_permissions(bot_id, user)
-    replayed = await EventLogService.replay_dead_letter(event_id)
+    """Replay a dead-lettered event from the outbox (strictly tenant-scoped)."""
+    role = await verify_bot_permission(bot_id, user, "developer")
+    _reject_viewer_write(role, "replay dead-letter events")
+    replayed = await EventLogService.replay_dead_letter(event_id, bot_id=bot_id)
     if not replayed:
-        raise HTTPException(status_code=404, detail="Event not found")
+        raise HTTPException(status_code=404, detail="Dead-letter event not found for this bot")
     return {"ok": True, "replayed": True}
 
 
@@ -184,16 +198,17 @@ async def get_audit_log(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Fetch immutable audit events for security and compliance monitoring."""
-    await get_bot_role_and_permissions(bot_id, user)
+    await verify_bot_permission(bot_id, user, "audit_log")
     res = await run_db(
         lambda: supabase.table("chatty_enterprise_audit_log")
         .select("*")
         .eq("bot_id", bot_id)
         .order("created_at", desc=True)
-        .limit(min(limit, 100))
+        .limit(min(max(limit, 1), 100))
         .execute()
     )
     return {"ok": True, "audit_events": res.data or []}
+
 
 @router.get("/deals/by-session/{session_id}")
 async def get_deal_by_session(
@@ -202,8 +217,9 @@ async def get_deal_by_session(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     """Retrieve deal associated with a specific conversation session."""
+    # Enforce authorization OUTSIDE try/except so 403/401 is NEVER swallowed
+    await verify_bot_permission(bot_id, user, "leads")
     try:
-        await get_bot_role_and_permissions(bot_id, user)
         res = await run_db(
             lambda: supabase.table("chatty_deals")
             .select("*, stage:chatty_pipeline_stages(id, name, color, position)")
@@ -215,7 +231,8 @@ async def get_deal_by_session(
         )
         deal = res.data[0] if res.data else None
         return {"ok": True, "deal": deal}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.warning("Failed to fetch deal for session (%s)", type(exc).__name__)
         return {"ok": True, "deal": None}
-

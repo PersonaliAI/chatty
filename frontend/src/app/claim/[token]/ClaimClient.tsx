@@ -121,7 +121,7 @@ export default function ClaimClient({ token }: { token: string }) {
     try {
       iframeRef.current?.contentWindow?.postMessage(
         JSON.stringify({ type: "chatty-send-prompt", text: promptText }),
-        "*"
+        window.location.origin
       );
       if (mobileTab !== "chat") {
         setMobileTab("chat");

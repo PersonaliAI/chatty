@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { SELF_HOST_MODE } from "@/lib/deployment";
+import { BACKEND_URL } from "@/lib/backend-client";
+import { safeRelativePath } from "@/lib/safe-url";
 import { ModernDropdown, DropdownOption } from "@/components/auth/modern-dropdown";
 import {
   GoogleSearchIcon,
@@ -128,7 +130,7 @@ export default function OnboardingPage() {
 function OnboardingPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") || "/dashboard";
+  const next = safeRelativePath(searchParams.get("next"), "/dashboard");
 
   const [step, setStep] = useState<1 | 2>(1);
   const [loading, setLoading] = useState(false);
@@ -150,7 +152,7 @@ function OnboardingPageInner() {
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [referralSource, setReferralSource] = useState("google");
   const [termsAccepted, setTermsAccepted] = useState(false);
-  const [marketingOptIn, setMarketingOptIn] = useState(true);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   // Self-host mode check
   useEffect(() => {
@@ -209,8 +211,7 @@ function OnboardingPageInner() {
       const token = session?.access_token || "";
 
       // Send to backend API
-      const backendUrl = process.env.NEXT_PUBLIC_API_URL || "https://api.chatty.personaliai.com";
-      const res = await fetch(`${backendUrl}/api/user/onboarding`, {
+      const res = await fetch(`${BACKEND_URL}/api/user/onboarding`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

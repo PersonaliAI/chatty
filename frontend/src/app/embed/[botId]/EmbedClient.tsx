@@ -37,6 +37,7 @@ import {
   BookOpen, Star, Home, HelpCircle, Megaphone, Compass, Clock, Calendar, ShieldCheck,
 } from "lucide-react";
 import { BACKEND_URL } from "@/lib/backend-client";
+import { resolveParentOrigin, isOriginAllowedForEmbed } from "@/lib/safe-url";
 import { useSearchParams } from "next/navigation";
 
 interface Citation { name: string; type: string; url?: string | null; }
@@ -445,9 +446,28 @@ function IdentifiedEmbedClient({
     return "direct";
   })();
 
+  const allowedDomainsRef = useRef<string[]>([]);
+
+  // Send a postMessage to the embedding parent frame using a safely resolved
+  // target origin (never "*"), omitting raw message PII when cross-origin.
+  const postToParent = useCallback((payload: Record<string, unknown>) => {
+    if (typeof window === "undefined" || !window.parent || window.parent === window) return;
+    const targetOrigin = resolveParentOrigin();
+    if (!targetOrigin) return;
+    let outbound = payload;
+    if (targetOrigin !== window.location.origin && payload.type === "chatty-trigger-notification") {
+      const safePayload = { ...payload };
+      delete safePayload.bodyText;
+      outbound = safePayload;
+    }
+    try {
+      window.parent.postMessage(outbound, targetOrigin);
+    } catch {}
+  }, []);
+
   // Notify the parent widget loader of a new assistant reply (unread badge).
   const notifyParent = () => {
-    try { window.parent?.postMessage({ type: "chatty:message", role: "assistant" }, "*"); } catch {}
+    postToParent({ type: "chatty:message", role: "assistant" });
   };
 
   const avatarInner = (iconCls: string) => {
@@ -971,7 +991,15 @@ function IdentifiedEmbedClient({
 
     const handleMessage = (e: MessageEvent) => {
       // Support messages from parent frame as well as same-window injected bridges (Flutter / React Native)
-      if (e.source && e.source !== window.parent && e.source !== window) return;
+      if (!e.source || (e.source !== window.parent && e.source !== window)) return;
+      if (e.source === window) {
+        if (e.origin && e.origin !== "null" && e.origin !== window.location.origin) return;
+      } else {
+        const parentOrigin = resolveParentOrigin();
+        if (!isOriginAllowedForEmbed(e.origin, window.location.origin, parentOrigin, allowedDomainsRef.current)) {
+          return;
+        }
+      }
       let data = e.data;
       if (typeof data === "string") {
         try {
@@ -1047,15 +1075,11 @@ function IdentifiedEmbedClient({
   const requestPushPermission = async () => {
     if (typeof window === "undefined") return;
 
-    try {
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({
-          type: "chatty-request-notification",
-          botName,
-          avatarUrl: avatarUrl || undefined,
-        }, "*");
-      }
-    } catch {}
+    postToParent({
+      type: "chatty-request-notification",
+      botName,
+      avatarUrl: avatarUrl || undefined,
+    });
 
     if ("Notification" in window) {
       try {
@@ -1091,16 +1115,12 @@ function IdentifiedEmbedClient({
   const triggerPushRef = useRef<(bodyText: string) => void>(() => {});
   const triggerPush = (bodyText: string) => {
     if (typeof window === "undefined" || pushMuted) return;
-    try {
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({
-          type: "chatty-trigger-notification",
-          botName,
-          bodyText,
-          avatarUrl: avatarUrl || undefined,
-        }, "*");
-      }
-    } catch {}
+    postToParent({
+      type: "chatty-trigger-notification",
+      botName,
+      bodyText,
+      avatarUrl: avatarUrl || undefined,
+    });
 
     if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
       try {
@@ -1499,7 +1519,7 @@ function IdentifiedEmbedClient({
       setCsatSubmitted(true);
       rememberCsatPrompt();
       showToast(`Thanks - ${csatRating} star rating submitted.`, "success");
-      setTimeout(() => { setShowCsat(false); try { window.parent?.postMessage({ type: "chatty:close" }, "*"); } catch {} }, 1200);
+      setTimeout(() => { setShowCsat(false); postToParent({ type: "chatty:close" }); }, 1200);
     } catch (err: any) {
       showToast(err?.message || "Failed to submit feedback.", "error");
     } finally {
@@ -1589,7 +1609,7 @@ function IdentifiedEmbedClient({
       rememberCsatPrompt();
       setShowCsat(true);
     } else {
-      try { window.parent?.postMessage({ type: "chatty:close" }, "*"); } catch {}
+      postToParent({ type: "chatty:close" });
     }
   };
 
@@ -2266,6 +2286,9 @@ function IdentifiedEmbedClient({
         const res = await fetch(`${BACKEND_URL}/api/widget/theme?bot_id=${encodeURIComponent(String(botId))}&t=${Date.now()}`);
         if (res.ok) {
           const bot = await res.json();
+          if (Array.isArray(bot.allowed_domains)) {
+            allowedDomainsRef.current = bot.allowed_domains.filter((d: unknown): d is string => typeof d === "string");
+          }
           const active = bot.is_active !== false && bot.agent_status !== "offline";
           setIsAgentActive(active);
           setAgentStatus(active ? "online" : "offline");
@@ -2327,7 +2350,7 @@ function IdentifiedEmbedClient({
         console.error("Failed to load bot:", err);
       } finally {
         setLoading(false);
-        try { window.parent?.postMessage({ type: "chatty:ready" }, "*"); } catch {}
+        postToParent({ type: "chatty:ready" });
       }
     }
     loadBot();
@@ -2376,12 +2399,20 @@ function IdentifiedEmbedClient({
       console.error("Failed to parse visual flow data:", err);
     }
 
-    // Execute any standard custom JS runnable script
+    // Execute any standard custom JS runnable script inside a sandboxed,
+    // opaque-origin iframe (allow-scripts ONLY, no allow-same-origin) so
+    // custom scripts cannot access cookies, localStorage, or widget state.
+    let sandboxFrame: HTMLIFrameElement | null = null;
     try {
       const runnableJs = customJs.replace(/\/\* CHATTY_FLOW_DATA[\s\S]*?CHATTY_FLOW_DATA \*\//g, "").trim();
       if (runnableJs) {
-        const fn = new Function(runnableJs);
-        fn();
+        sandboxFrame = document.createElement("iframe");
+        sandboxFrame.style.display = "none";
+        sandboxFrame.setAttribute("sandbox", "allow-scripts");
+        sandboxFrame.setAttribute("aria-hidden", "true");
+        const escaped = runnableJs.replace(/<\/script/gi, "<\\/script");
+        sandboxFrame.srcdoc = `<!DOCTYPE html><script>try{${escaped}}catch(e){console.error("Chatty custom JS execution error:",e);}<\/script>`;
+        (rootRef.current ?? document.body).appendChild(sandboxFrame);
       }
     } catch (err) {
       console.error("Chatty custom JS execution error:", err);
@@ -2390,6 +2421,9 @@ function IdentifiedEmbedClient({
     // from this external string, and executeFlowNode is a stable closure over
     // the fresh `flow` parsed above, not the outer flowConfig state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      sandboxFrame?.remove();
+    };
   }, [customJs]);
 
   // Real-time flow sync: re-fetch bot config every 30s so that flow builder
@@ -2401,6 +2435,9 @@ function IdentifiedEmbedClient({
         const res = await fetch(`${BACKEND_URL}/api/widget/theme?bot_id=${encodeURIComponent(String(botId))}&t=${Date.now()}`);
         if (res.ok) {
           const bot = await res.json();
+          if (Array.isArray(bot.allowed_domains)) {
+            allowedDomainsRef.current = bot.allowed_domains.filter((d: unknown): d is string => typeof d === "string");
+          }
           const active = bot.is_active !== false && bot.agent_status !== "offline";
           setIsAgentActive(active);
           setAgentStatus(active ? "online" : "offline");
@@ -3432,7 +3469,7 @@ function IdentifiedEmbedClient({
               <div className="mt-4 flex justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => { setShowCsat(false); try { window.parent?.postMessage({ type: "chatty:close" }, "*"); } catch {} }}
+                  onClick={() => { setShowCsat(false); postToParent({ type: "chatty:close" }); }}
                   disabled={csatSubmitting}
                   className="px-4 py-2 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-semibold hover:bg-neutral-100 dark:hover:bg-neutral-800 active:scale-[0.98] transition-all cursor-pointer text-neutral-600 dark:text-neutral-300 disabled:opacity-40"
                 >

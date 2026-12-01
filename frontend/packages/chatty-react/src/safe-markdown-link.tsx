@@ -13,8 +13,9 @@ export function isSafeHref(href: string | undefined): boolean {
   if (!href) return false;
   const trimmed = href.trim();
   // Relative/same-origin paths ("/foo", "#section", "?q=1") have no scheme
-  // to abuse and are always safe.
-  if (/^(\/|#|\?)/.test(trimmed)) return true;
+  // to abuse and are always safe — explicitly reject protocol-relative "//" and "/\".
+  if (/^(\/(?!\/|\\)|#|\?)/.test(trimmed)) return true;
+  if (trimmed.startsWith("//") || trimmed.startsWith("\\\\")) return false;
   try {
     return SAFE_SCHEMES.includes(new URL(trimmed, "https://placeholder.invalid").protocol);
   } catch {
