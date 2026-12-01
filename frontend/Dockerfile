@@ -2,7 +2,7 @@
 
 FROM node:22-alpine AS deps
 WORKDIR /app
-COPY package*.json ./
+COPY package*.json .npmrc ./
 # Copy patch-package patches BEFORE `npm ci` so postinstall applies
 # livekit-client+2.22.3.patch cleanly during dependency installation.
 COPY patches ./patches
