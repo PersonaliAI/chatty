@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-alpine AS deps
+# Build dependencies and Next.js standalone bundle on the native build host
+# ($BUILDPLATFORM) so multi-arch builds avoid slow QEMU arm64 webpack emulation;
+# the final runner stage targets each $TARGETPLATFORM natively.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
 WORKDIR /app
 COPY package*.json .npmrc ./
 # Copy patch-package patches BEFORE `npm ci` so postinstall applies
@@ -8,7 +11,7 @@ COPY package*.json .npmrc ./
 COPY patches ./patches
 RUN npm ci
 
-FROM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
