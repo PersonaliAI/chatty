@@ -3,7 +3,7 @@
 # Build dependencies and Next.js standalone bundle on the native build host
 # ($BUILDPLATFORM) so multi-arch builds avoid slow QEMU arm64 webpack emulation;
 # the final runner stage targets each $TARGETPLATFORM natively.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
+FROM --platform=$BUILDPLATFORM node:25-alpine AS deps
 WORKDIR /app
 COPY package*.json .npmrc ./
 # Copy patch-package patches BEFORE `npm ci` so postinstall applies
@@ -11,7 +11,7 @@ COPY package*.json .npmrc ./
 COPY patches ./patches
 RUN npm ci
 
-FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:25-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -28,7 +28,7 @@ ENV NEXT_PUBLIC_POLAR_PORTAL_URL=$NEXT_PUBLIC_POLAR_PORTAL_URL
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM node:25-alpine AS runner
 LABEL org.opencontainers.image.title="chatty-frontend" \
       org.opencontainers.image.description="Chatty Next.js dashboard and embeddable chat widget" \
       org.opencontainers.image.source="https://github.com/PersonaliAI/chatty" \
