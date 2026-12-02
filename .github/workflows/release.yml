@@ -165,6 +165,7 @@ jobs:
       - name: Download all CycloneDX SBOM artifacts
         uses: actions/download-artifact@v6
         with:
+          pattern: sbom-*
           path: release-artifacts
           merge-multiple: true
 
