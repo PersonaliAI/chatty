@@ -150,8 +150,16 @@ function detectTimezone(): string {
   }
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47 /* '/' */) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function buildUrl(baseUrl: string, path: string, params?: Record<string, string | undefined>): string {
-  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const normalizedBase = stripTrailingSlashes(baseUrl);
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const url = new URL(`${normalizedBase}${normalizedPath}`);
   if (params) {
@@ -199,7 +207,7 @@ export class ChattyApiClient {
       throw new Error("ChattyApiClient requires a non-empty botId");
     }
     this.botId = options.botId;
-    this.apiUrl = (options.apiUrl || DEFAULT_API_URL).trim().replace(/\/+$/, "");
+    this.apiUrl = stripTrailingSlashes((options.apiUrl || DEFAULT_API_URL).trim());
     this.host = options.host;
     this.widgetToken = options.widgetToken;
     this.visitorToken = options.visitorToken;

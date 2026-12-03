@@ -488,10 +488,11 @@ async def search_hybrid(
                 })
             return normalized
     except Exception as exc:
+        safe_bot_id = str(bot_id or "").replace("\r", "").replace("\n", "")[:64]
         logger.debug(
             "match_source_chunks_hybrid RPC unavailable for bot=%s (%s); using bounded lexical fallback",
-            bot_id,
-            exc,
+            safe_bot_id,
+            type(exc).__name__,
         )
 
     return await _fallback_lexical_search(

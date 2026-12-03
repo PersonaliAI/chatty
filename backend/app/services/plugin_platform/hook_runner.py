@@ -80,7 +80,8 @@ async def _load_enabled_plugins(bot_id: str) -> list[dict[str, Any]]:
         )
         return res.data or []
     except Exception as exc:
-        logger.debug("Could not load installed plugins for bot=%s (%s)", bot_id, exc)
+        safe_bot_id = str(bot_id or "").replace("\r", "").replace("\n", "")[:64]
+        logger.debug("Could not load installed plugins for bot=%s (%s)", safe_bot_id, type(exc).__name__)
         return []
 
 

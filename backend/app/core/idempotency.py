@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
+import functools
 import hashlib
 import json
 import logging
@@ -62,6 +63,23 @@ class IdempotencyRecord:
     request_hash: Optional[str] = None
 
 
+_IDEMPOTENCY_FINGERPRINT_SALT = b"chatty-idempotency-principal-v1"
+_IDEMPOTENCY_KDF_ITERATIONS = 200_000
+
+
+@functools.lru_cache(maxsize=2048)
+def _derive_principal_digest(material: str) -> str:
+    """Derive a collision-resistant 128-bit hex principal fingerprint using
+    PBKDF2-HMAC-SHA256 (cached per process so repeat requests are O(1))."""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        material.encode("utf-8"),
+        _IDEMPOTENCY_FINGERPRINT_SALT,
+        _IDEMPOTENCY_KDF_ITERATIONS,
+        dklen=16,
+    ).hex()
+
+
 def _principal_fingerprint(request: Request) -> str:
     """Compute a tenant/principal-scoped fingerprint so two principals can never
     collide on or read each other's cached idempotency entries."""
@@ -77,7 +95,7 @@ def _principal_fingerprint(request: Request) -> str:
 
     if any((auth, api_key, visitor_hdr, visitor_cookie)):
         raw = f"auth:{auth}|key:{api_key}|vhdr:{visitor_hdr}|vcookie:{visitor_cookie}"
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+        digest = _derive_principal_digest(raw)
         return f"auth:{digest}"
 
     from app.core.security import _client_ip

@@ -126,7 +126,12 @@ export function ChattyStandaloneApp({
   onClose,
   onApiReady,
 }: StandaloneMountOptions) {
-  const backendUrl = (apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
+  const trimmedApiUrl = (apiUrl || "").trim();
+  let apiUrlEnd = trimmedApiUrl.length;
+  while (apiUrlEnd > 0 && trimmedApiUrl.charCodeAt(apiUrlEnd - 1) === 47) {
+    apiUrlEnd -= 1;
+  }
+  const backendUrl = (apiUrlEnd === trimmedApiUrl.length ? trimmedApiUrl : trimmedApiUrl.slice(0, apiUrlEnd)) || DEFAULT_BACKEND_URL;
   const side = parsePositionSide(position);
   const hideLauncher = launcher === "none";
 

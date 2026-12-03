@@ -90,7 +90,11 @@ export function sanitizeAllowedDomainForCsp(raw: unknown): string | null {
       return null;
     }
   } else {
-    candidate = candidate.replace(/\/+$/, "");
+    let end = candidate.length;
+    while (end > 0 && candidate.charCodeAt(end - 1) === 47) {
+      end -= 1;
+    }
+    candidate = end === candidate.length ? candidate : candidate.slice(0, end);
     if (candidate.includes("/")) return null;
   }
 

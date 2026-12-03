@@ -1665,7 +1665,8 @@ async def instagram_receive(request: Request):
                 bot = await find_bot_by_omnichannel_field(supabase, "whatsapp_phone_number_id", page_id)
 
         if not bot:
-            logger.warning("Ignoring Meta webhook for unmatched page_id=%r", page_id[:64])
+            safe_page_id = page_id.replace("\r", "").replace("\n", "")[:64]
+            logger.warning("Ignoring Meta webhook for unmatched page_id=%r", safe_page_id)
             continue
         matched_any = True
 

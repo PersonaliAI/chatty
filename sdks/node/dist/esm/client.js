@@ -58,7 +58,12 @@ export class ChattyServerClient {
             throw new RangeError("ChattyServerClient requires a non-empty apiKey");
         }
         this.apiKey = String(options.apiKey).trim();
-        this.baseUrl = String(options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "");
+        const rawBaseUrl = String(options.baseUrl || DEFAULT_BASE_URL);
+        let baseEnd = rawBaseUrl.length;
+        while (baseEnd > 0 && rawBaseUrl.charCodeAt(baseEnd - 1) === 47 /* '/' */) {
+            baseEnd -= 1;
+        }
+        this.baseUrl = baseEnd === rawBaseUrl.length ? rawBaseUrl : rawBaseUrl.slice(0, baseEnd);
         this.timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
         this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
         this.retryBaseMs = Math.max(10, options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS);

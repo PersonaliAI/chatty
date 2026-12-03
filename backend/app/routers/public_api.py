@@ -40,7 +40,7 @@ from main import (
     _fetch_url_content,
     _hash_api_key,
     readinesscheck,
-    _resolve_api_key,
+    _load_verified_principal,
     _update_key_usage,
 )
 from plugins.widget_brain import run_widget_assistant
@@ -272,28 +272,29 @@ async def public_api_chat(
     authorization: Optional[str] = Header(None),
 ):
     t0 = time.monotonic()
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "chat")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "chat")
 
     text = _sec.sanitize_text(body.text.strip())
     if not text:
         raise HTTPException(status_code=400, detail="text is required and must not be empty")
 
-    bot_id = key_row["bot_id"]
+    bot_id = principal["bot_id"]
     res = await run_db(lambda: supabase.table("chatty_bots").select("*").eq("id", bot_id).execute())
     if not res.data:
         raise HTTPException(status_code=404, detail="Bot not found")
     bot = res.data[0]
+    resolved_bot_id = str(bot["id"])
 
     res_user = await run_db(lambda: supabase.table("users").select("*").eq("auth_user_id", bot["user_id"]).execute())
     if not res_user.data:
         raise HTTPException(status_code=404, detail="Bot owner not found")
     owner_user = res_user.data[0]
 
-    session_id = body.session_id or f"api-{key_row['id'][:8]}"
+    session_id = body.session_id or f"api-{principal['id'][:8]}"
     try:
         result = await run_widget_assistant(
-            bot_id=bot_id,
+            bot_id=resolved_bot_id,
             owner_user=owner_user,
             bot=bot,
             session_id=session_id,
@@ -304,10 +305,10 @@ async def public_api_chat(
         logger.exception("Public API assistant run failed")
         raise HTTPException(status_code=502, detail="assistant error")
 
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     _sec.log_api_access(
         supabase,
-        key_id=key_row["id"],
+        key_id=principal["id"],
         bot_id=bot_id,
         endpoint="/api/v1/chat",
         method="POST",
@@ -334,16 +335,16 @@ async def public_api_chat(
     },
 )
 async def public_api_bot(request: Request, authorization: Optional[str] = Header(None)):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     res = await run_db(lambda: supabase.table("chatty_bots").select(
         "id, name, welcome_message, primary_color, selected_model, "
         "lead_capture_enabled, lead_fields, calendar_scheduling_enabled, meeting_provider, "
         "response_language, created_at"
-    ).eq("id", key_row["bot_id"]).execute())
+    ).eq("id", principal["bot_id"]).execute())
     if not res.data:
         raise HTTPException(status_code=404, detail="Bot not found")
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return res.data[0]
 
 
@@ -368,16 +369,16 @@ async def public_api_leads(
     limit: int = 50,
     offset: int = 0,
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     limit = min(max(limit, 1), 200)
     offset = max(offset, 0)
     res = await run_db(lambda: supabase.table("chatty_leads").select("*").eq(
-        "bot_id", key_row["bot_id"]).order(
+        "bot_id", principal["bot_id"]).order(
         "created_at", desc=True).range(offset, offset + limit - 1).execute())
     total_res = await run_db(lambda: supabase.table("chatty_leads").select(
-        "id", count="exact").eq("bot_id", key_row["bot_id"]).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+        "id", count="exact").eq("bot_id", principal["bot_id"]).execute())
+    await run_db(lambda: _update_key_usage(principal))
     return {
         "leads": res.data or [],
         "limit": limit,
@@ -407,15 +408,15 @@ async def public_api_conversations(
     limit: int = 50,
     offset: int = 0,
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     limit = min(max(limit, 1), 200)
     offset = max(offset, 0)
     res = await run_db(lambda: supabase.table("chatty_conversations").select(
         "id, session_id, role, content, created_at, feedback_rating").eq(
-        "bot_id", key_row["bot_id"]).order(
+        "bot_id", principal["bot_id"]).order(
         "created_at", desc=True).range(offset, offset + limit - 1).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {"messages": res.data or [], "limit": limit, "offset": offset}
 
 
@@ -439,14 +440,14 @@ async def public_api_conversation_get(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     res = await run_db(lambda: supabase.table("chatty_conversations").select(
         "id, session_id, role, content, created_at, feedback_rating"
-    ).eq("bot_id", key_row["bot_id"]).eq("session_id", session_id).order("created_at").execute())
+    ).eq("bot_id", principal["bot_id"]).eq("session_id", session_id).order("created_at").execute())
     if not res.data:
         raise HTTPException(status_code=404, detail="Session not found or belongs to a different bot")
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {"session_id": session_id, "messages": res.data}
 
 
@@ -472,16 +473,16 @@ async def public_api_conversation_delete(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "write")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "write")
     # Verify the session belongs to this bot before deleting
     check = await run_db(lambda: supabase.table("chatty_conversations").select("id").eq(
-        "bot_id", key_row["bot_id"]).eq("session_id", session_id).limit(1).execute())
+        "bot_id", principal["bot_id"]).eq("session_id", session_id).limit(1).execute())
     if not check.data:
         raise HTTPException(status_code=404, detail="Session not found or belongs to a different bot")
     await run_db(lambda: supabase.table("chatty_conversations").delete().eq(
-        "bot_id", key_row["bot_id"]).eq("session_id", session_id).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+        "bot_id", principal["bot_id"]).eq("session_id", session_id).execute())
+    await run_db(lambda: _update_key_usage(principal))
     return {"success": True, "session_id": session_id, "deleted": True}
 
 
@@ -503,12 +504,12 @@ async def public_api_knowledge_list(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     res = await run_db(lambda: supabase.table("chatty_sources").select(
         "id, type, name, status, char_count, crawl_schedule, next_crawl_at, last_crawled_at, created_at"
-    ).eq("bot_id", key_row["bot_id"]).order("created_at", desc=True).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    ).eq("bot_id", principal["bot_id"]).order("created_at", desc=True).execute())
+    await run_db(lambda: _update_key_usage(principal))
     return {"sources": res.data or []}
 
 
@@ -535,9 +536,9 @@ async def public_api_knowledge_create(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "write")
-    bot_id = key_row["bot_id"]
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "write")
+    bot_id = principal["bot_id"]
 
     if body.type not in ("text", "url"):
         raise HTTPException(status_code=400, detail="type must be 'text' or 'url'")
@@ -558,7 +559,7 @@ async def public_api_knowledge_create(
             "status": "trained",
             "char_count": len(content),
         }).execute())
-        await run_db(lambda: _update_key_usage(key_row))
+        await run_db(lambda: _update_key_usage(principal))
         return {"success": True, "source": row.data[0] if row.data else {}}
 
     # type == "url"
@@ -580,7 +581,7 @@ async def public_api_knowledge_create(
         "status": "trained",
         "char_count": len(content),
     }).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {"success": True, "chars": len(content), "source": row.data[0] if row.data else {}}
 
 
@@ -604,15 +605,15 @@ async def public_api_knowledge_delete(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "write")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "write")
     res = await run_db(lambda: supabase.table("chatty_sources").select("id, bot_id").eq("id", source_id).execute())
     if not res.data:
         raise HTTPException(status_code=404, detail="Source not found")
-    if res.data[0]["bot_id"] != key_row["bot_id"]:
+    if res.data[0]["bot_id"] != principal["bot_id"]:
         raise HTTPException(status_code=403, detail="Source belongs to a different bot")
     await run_db(lambda: supabase.table("chatty_sources").delete().eq("id", source_id).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {"success": True, "deleted_id": source_id}
 
 
@@ -637,9 +638,9 @@ async def public_api_analytics(
     authorization: Optional[str] = Header(None),
     since: Optional[str] = None,
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
-    bot_id = key_row["bot_id"]
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
+    bot_id = principal["bot_id"]
 
     q_conv = supabase.table("chatty_conversations").select("id, role, session_id", count="exact").eq("bot_id", bot_id)
     q_lead = supabase.table("chatty_leads").select("id", count="exact").eq("bot_id", bot_id)
@@ -663,7 +664,7 @@ async def public_api_analytics(
     total_kb         = sum((s.get("char_count") or 0) for s in (r_src.data or [])) // 1024
     visitor_messages, ai_credits = await get_chatty_bot_usage(bot_id, from_iso=since)
 
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {
         "bot_id": bot_id,
         "since": since,
@@ -693,14 +694,14 @@ async def public_api_analytics(
     },
 )
 async def public_api_usage(request: Request, authorization: Optional[str] = Header(None)):
-    key_row = await _resolve_api_key(authorization, request)
+    principal = await _load_verified_principal(authorization, request)
     return {
-        "key_prefix": key_row.get("key_prefix"),
-        "scopes": key_row.get("scopes") or ["chat", "read"],
-        "allowed_ips": key_row.get("allowed_ips"),
-        "request_count": key_row.get("request_count") or 0,
-        "last_used_at": key_row.get("last_used_at"),
-        "created_at": key_row.get("created_at"),
+        "key_prefix": principal.get("key_prefix"),
+        "scopes": principal.get("scopes") or ["chat", "read"],
+        "allowed_ips": principal.get("allowed_ips"),
+        "request_count": principal.get("request_count") or 0,
+        "last_used_at": principal.get("last_used_at"),
+        "created_at": principal.get("created_at"),
         "rate_limit_per_min": _RATE_LIMIT,
     }
 
@@ -728,8 +729,8 @@ async def public_api_webhook_create(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "write")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "write")
 
     url = (body.url or "").strip()
     if not url.startswith(("http://", "https://")):
@@ -747,13 +748,13 @@ async def public_api_webhook_create(
 
     secret = f"whsec_{secrets.token_hex(24)}"
     row = await run_db(lambda: supabase.table("chatty_webhooks").insert({
-        "bot_id": key_row["bot_id"],
+        "bot_id": principal["bot_id"],
         "url": url,
         "events": events,
         "secret": secret,
         "active": True,
     }).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return row.data[0] if row.data else {"url": url, "events": events, "secret": secret}
 
 
@@ -769,12 +770,12 @@ async def public_api_webhook_create(
     },
 )
 async def public_api_webhook_list(request: Request, authorization: Optional[str] = Header(None)):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "read")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "read")
     res = await run_db(lambda: supabase.table("chatty_webhooks").select(
         "id, url, events, active, created_at"
-    ).eq("bot_id", key_row["bot_id"]).order("created_at", desc=True).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    ).eq("bot_id", principal["bot_id"]).order("created_at", desc=True).execute())
+    await run_db(lambda: _update_key_usage(principal))
     return {"webhooks": res.data or []}
 
 
@@ -795,13 +796,13 @@ async def public_api_webhook_delete(
     request: Request,
     authorization: Optional[str] = Header(None),
 ):
-    key_row = await _resolve_api_key(authorization, request)
-    _sec.check_scope(key_row, "write")
+    principal = await _load_verified_principal(authorization, request)
+    _sec.check_scope(principal, "write")
     res = await run_db(lambda: supabase.table("chatty_webhooks").select("id, bot_id").eq("id", webhook_id).execute())
     if not res.data:
         raise HTTPException(status_code=404, detail="Webhook not found")
-    if res.data[0]["bot_id"] != key_row["bot_id"]:
+    if res.data[0]["bot_id"] != principal["bot_id"]:
         raise HTTPException(status_code=403, detail="Webhook belongs to a different bot")
     await run_db(lambda: supabase.table("chatty_webhooks").delete().eq("id", webhook_id).execute())
-    await run_db(lambda: _update_key_usage(key_row))
+    await run_db(lambda: _update_key_usage(principal))
     return {"success": True, "deleted_id": webhook_id}

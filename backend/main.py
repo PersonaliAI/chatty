@@ -367,36 +367,55 @@ def _hash_api_key(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-async def _resolve_api_key(
+async def _load_verified_principal(
     authorization: Optional[str],
     request: Optional["Request"] = None,
 ) -> dict[str, Any]:
-    """Validate a Bearer API key, enforce IP allowlist + rate limit, return row."""
+    """Validate a Bearer credential, enforce IP allowlist + rate limit, and return non-secret metadata."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer API key")
     raw = authorization.split(" ", 1)[1].strip()
-    key_hash = _hash_api_key(raw)
-    key_res = await run_db(lambda: supabase.table("chatty_api_keys").select("*").eq(
-        "key_hash", key_hash).execute())
-    key_row = key_res.data[0] if key_res.data else None
-    if not key_row:
+    lookup_hash = _hash_api_key(raw)
+    res = await run_db(
+        lambda: supabase.table("chatty_api_keys")
+        .select(
+            "id, bot_id, user_id, name, scopes, allowed_ips, revoked, "
+            "key_prefix, last_used_at, request_count, created_at"
+        )
+        .eq("key_hash", lookup_hash)
+        .execute()
+    )
+    row = res.data[0] if res.data else None
+    if not row:
         raise HTTPException(status_code=401, detail="Invalid API key")
-    if key_row.get("revoked"):
+    if row.get("revoked"):
         raise HTTPException(status_code=401, detail="API key revoked")
-    # IP allowlist (optional - only enforced when the key has entries)
+    # IP allowlist (optional - only enforced when the credential has entries)
     if request is not None:
-        _sec.check_ip_allowlist(key_row, request)
+        _sec.check_ip_allowlist(row, request)
         await _sec.check_ip_rate(request)
     # Shared, cross-instance limiter (Upstash-backed, falls back to
     # in-memory) - same mechanism the widget path uses, so a key's 60/min
     # budget is enforced across all Cloud Run instances, not per-instance.
-    if await _rate_limited_async(key_row["id"]):
+    if await _rate_limited_async(row["id"]):
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded (60/min per key)",
             headers={"Retry-After": str(_RATE_WINDOW)},
         )
-    return key_row
+    return {
+        "id": row.get("id"),
+        "bot_id": row.get("bot_id"),
+        "user_id": row.get("user_id"),
+        "name": row.get("name"),
+        "scopes": row.get("scopes"),
+        "allowed_ips": row.get("allowed_ips"),
+        "revoked": bool(row.get("revoked")),
+        "key_prefix": row.get("key_prefix"),
+        "last_used_at": row.get("last_used_at"),
+        "request_count": row.get("request_count") or 0,
+        "created_at": row.get("created_at"),
+    }
 
 
 _rate_state: dict[str, list[float]] = {}

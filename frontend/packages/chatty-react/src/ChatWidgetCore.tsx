@@ -577,7 +577,12 @@ export interface WidgetThemeData {
 }
 
 export default function ChatWidgetCore(props: ChatWidgetCoreProps) {
-  const resolvedBackendUrl = (props.apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
+  const trimmedPropsApiUrl = (props.apiUrl || "").trim();
+  let propsUrlEnd = trimmedPropsApiUrl.length;
+  while (propsUrlEnd > 0 && trimmedPropsApiUrl.charCodeAt(propsUrlEnd - 1) === 47) {
+    propsUrlEnd -= 1;
+  }
+  const resolvedBackendUrl = (propsUrlEnd === trimmedPropsApiUrl.length ? trimmedPropsApiUrl : trimmedPropsApiUrl.slice(0, propsUrlEnd)) || DEFAULT_BACKEND_URL;
   const identity = useVisitorIdentity(props.botId, resolvedBackendUrl);
   if (!identity.value) {
     const message = identity.error ? "We couldn't start the chat. Please try again." : "Getting your chat ready…";
@@ -641,7 +646,12 @@ function IdentifiedChatWidget({
   identity,
   activeSessionId,
 }: ChatWidgetCoreProps & { identity: VisitorIdentityClient; activeSessionId?: string }) {
-  const BACKEND_URL = (apiUrl || "").trim().replace(/\/+$/, "") || DEFAULT_BACKEND_URL;
+  const trimmedApiUrl = (apiUrl || "").trim();
+  let apiUrlEnd = trimmedApiUrl.length;
+  while (apiUrlEnd > 0 && trimmedApiUrl.charCodeAt(apiUrlEnd - 1) === 47) {
+    apiUrlEnd -= 1;
+  }
+  const BACKEND_URL = (apiUrlEnd === trimmedApiUrl.length ? trimmedApiUrl : trimmedApiUrl.slice(0, apiUrlEnd)) || DEFAULT_BACKEND_URL;
   const fetch = identity.fetch;
   const allowedDomainsRef = useRef<string[]>([]);
 

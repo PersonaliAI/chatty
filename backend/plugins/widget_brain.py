@@ -219,7 +219,9 @@ async def _run_plugin_hook_safe(
         hook_res = await dispatch_hook(bot_id, event, payload, plugins=plugins)
         return hook_res.payload
     except Exception:
-        logger.warning("Plugin lifecycle hook %s failed for bot=%s", event, bot_id, exc_info=True)
+        safe_event = str(event or "").replace("\r", "").replace("\n", "")[:64]
+        safe_bot_id = str(bot_id or "").replace("\r", "").replace("\n", "")[:64]
+        logger.warning("Plugin lifecycle hook %s failed for bot=%s", safe_event, safe_bot_id, exc_info=True)
         return payload
 
 
