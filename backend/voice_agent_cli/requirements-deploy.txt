@@ -9,4 +9,4 @@ livekit-plugins-azure[realtime]==1.8.5
 livekit-plugins-nvidia[personaplex]==1.8.5
 livekit-plugins-phonic==1.8.5
 livekit-plugins-ultravox==1.8.5
-livekit-plugins-xai==1.8.5
+livekit-plugins-xai==1.9.0
