@@ -50,7 +50,7 @@
     "@shadcn/react": "^0.3.1",
     "@supabase/ssr": "^0.10.3",
     "@supabase/supabase-js": "^2.105.4",
-    "@tiptap/extension-highlight": "^3.31.3",
+    "@tiptap/extension-highlight": "^3.35.1",
     "@tiptap/extension-link": "^3.31.3",
     "@tiptap/extension-placeholder": "^3.31.3",
     "@tiptap/extension-subscript": "^3.31.3",
