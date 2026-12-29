@@ -391,6 +391,7 @@ async def _run_flow_ai_node(
     if supabase is None:
         return _heuristic_ai_transform(operation, instruction, runtime_inputs)
 
+    from app.core.config import BYOK_FALLBACK_TO_PLATFORM
     from app.services.chatty_quota_service import is_builtin_google_model
     from plugins import ai_client, llm_providers
 
@@ -412,9 +413,22 @@ async def _run_flow_ai_node(
             byok_prov = (bot_row.get("byok_provider") or "").strip().lower()
             byok_key_enc = bot_row.get("byok_api_key_encrypted")
             if not is_builtin_google_model(raw_sel) and byok_prov and byok_key_enc:
-                api_key = llm_providers.decrypt_api_key(byok_key_enc)
-                model = ai_client.resolve_byok_model(byok_prov, bot_row.get("byok_model") or raw_sel)
-                is_byok = True
+                try:
+                    api_key = llm_providers.decrypt_api_key(byok_key_enc)
+                    target_byok_model = llm_providers.normalize_byok_model(byok_prov, bot_row.get("byok_model") or raw_sel)
+                    model = ai_client.resolve_byok_model(byok_prov, target_byok_model)
+                    is_byok = True
+                except Exception:
+                    logger.error(
+                        "Flow AI node BYOK key decrypt failed (bot=%s, provider=%s); platform_fallback=%s",
+                        bot_id,
+                        byok_prov,
+                        BYOK_FALLBACK_TO_PLATFORM,
+                        exc_info=True,
+                    )
+                    if not BYOK_FALLBACK_TO_PLATFORM:
+                        return _heuristic_ai_transform(operation, instruction, runtime_inputs)
+                    model = ai_client.resolve_gemini_model("gemma-4-31b")
             else:
                 model = ai_client.resolve_gemini_model(raw_sel if is_builtin_google_model(raw_sel) else "gemma-4-31b")
         except Exception:

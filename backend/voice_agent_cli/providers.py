@@ -102,18 +102,21 @@ def build_components(
             llm_kwargs["project"] = settings.google_cloud_project
         llm = google.LLM(**llm_kwargs)
     elif llm_provider in {"openai", "openrouter", "anthropic"}:
+        from plugins.llm_providers import normalize_byok_model
+
         if llm_provider == "anthropic":
             from livekit.plugins import anthropic  # type: ignore[import-not-found]
 
             llm = anthropic.LLM(
-                model=_value(bot, "voice_llm_model", "claude-3-5-sonnet-latest"),
+                model=normalize_byok_model("anthropic", _value(bot, "voice_llm_model", "claude-sonnet-5-6")),
                 api_key=_secret(bot, "voice_llm_byok_key_encrypted"),
             )
         else:
             from livekit.plugins import openai  # type: ignore[import-not-found]
 
+            raw_model = _value(bot, "voice_llm_model", "gpt-6-luna")
             llm_kwargs = {
-                "model": _value(bot, "voice_llm_model", "gpt-4o-mini"),
+                "model": normalize_byok_model(llm_provider, raw_model) if llm_provider == "openai" else raw_model,
                 "api_key": _secret(bot, "voice_llm_byok_key_encrypted"),
             }
             if llm_provider == "openrouter":
@@ -163,7 +166,7 @@ def build_components(
         from livekit.plugins import openai  # type: ignore[import-not-found]
 
         openai_stt_kwargs: dict[str, Any] = {
-            "model": _value(bot, "voice_stt_model", "gpt-4o-mini-transcribe"),
+            "model": _value(bot, "voice_stt_model", "gpt-transcribe"),
             "api_key": _secret(bot, "voice_stt_byok_key_encrypted"),
             "detect_language": True if is_auto_stt else False,
         }

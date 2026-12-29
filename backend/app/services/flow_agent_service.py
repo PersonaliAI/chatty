@@ -240,7 +240,7 @@ async def get_bot_llm_config(bot_id: str) -> dict[str, Any]:
     if use_byok:
         try:
             api_key = llm_providers.decrypt_api_key(byok_key_enc)
-            target_byok_model = byok_model or raw_selected
+            target_byok_model = llm_providers.normalize_byok_model(byok_provider, byok_model or raw_selected)
             resolved = ai_client.resolve_byok_model(byok_provider, target_byok_model)
             display = f"{byok_provider.upper()} ({target_byok_model})"
             is_byok = True

@@ -6,19 +6,81 @@ directly to `app.core.crypto` rather than maintaining a duplicate Fernet copy.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from app.core.crypto import decrypt_secret, encrypt_secret
 from plugins import ai_client
 
+logger = logging.getLogger("chatty.byok")
+
 DEFAULT_MODELS = {
-    "openai": "gpt-4o",
-    "anthropic": "claude-3-5-sonnet-latest",
+    "openai": "gpt-6.2-sol",
+    "anthropic": "claude-sonnet-5-6",
     "openrouter": "mistralai/mistral-large",
     "groq": "llama-3.3-70b-versatile",
 }
 
+# Transparent upgrade map for legacy/retired vendor model IDs that may already
+# be persisted in existing customer bot configurations (chatty_bots.selected_model
+# or chatty_bots.byok_model). Keeps existing BYOK bots working without failing
+# against shut-down vendor endpoints.
+RETIRED_MODEL_REPLACEMENTS: dict[str, str] = {
+    # Anthropic Claude 3 / 3.5 / 3.7 (all retired Oct 2025 – Feb 2026)
+    "claude-3-7-sonnet": "claude-sonnet-5-6",
+    "claude-3-7-sonnet-latest": "claude-sonnet-5-6",
+    "claude-3-7-sonnet-20250219": "claude-sonnet-5-6",
+    "claude-3-5-sonnet": "claude-sonnet-5-6",
+    "claude-3-5-sonnet-latest": "claude-sonnet-5-6",
+    "claude-3-5-sonnet-20241022": "claude-sonnet-5-6",
+    "claude-3-5-sonnet-20240620": "claude-sonnet-5-6",
+    "claude-3-5-haiku": "claude-haiku-5-5",
+    "claude-3-5-haiku-latest": "claude-haiku-5-5",
+    "claude-3-5-haiku-20241022": "claude-haiku-5-5",
+    "claude-3-opus": "claude-opus-5-6",
+    "claude-3-opus-latest": "claude-opus-5-6",
+    "claude-3-opus-20240229": "claude-opus-5-6",
+    # OpenAI retired (Oct/Dec 2026) & sunsetting Jan 14, 2027 models
+    "o1": "gpt-6.3-astra",
+    "o1-preview": "gpt-6.3-astra",
+    "o1-mini": "gpt-6.2-sol",
+    "o3": "gpt-6.3-astra",
+    "o3-pro": "gpt-6.3-astra",
+    "o3-mini": "gpt-6.2-sol",
+    "o4-mini": "gpt-6.2-sol",
+    "gpt-5-turbo": "gpt-6.2-sol",
+    "gpt-5": "gpt-6.2-sol",
+    "gpt-5-mini": "gpt-6-luna",
+    "gpt-5-nano": "gpt-6-luna",
+    "gpt-4o": "gpt-6.2-sol",
+    "gpt-4o-mini": "gpt-6-luna",
+    "gpt-4.1": "gpt-6.2-sol",
+    "gpt-4.1-mini": "gpt-6-luna",
+    "gpt-4.1-nano": "gpt-6-luna",
+}
+
 ALLOWED_BYOK_PROVIDERS = frozenset(DEFAULT_MODELS.keys())
+
+
+def normalize_byok_model(provider: str, model: Optional[str]) -> str:
+    """Resolve provider default and transparently upgrade retired vendor model IDs."""
+    prov = (provider or "").strip().lower()
+    raw = (model or "").strip() or DEFAULT_MODELS.get(prov, "")
+    if not raw:
+        return ""
+    if prov in ("openai", "anthropic"):
+        prefix = f"{prov}/"
+        bare = raw[len(prefix):] if raw.lower().startswith(prefix) else raw
+        replacement = RETIRED_MODEL_REPLACEMENTS.get(bare.lower())
+        if replacement:
+            logger.warning(
+                "BYOK model %r for provider %s is retired; automatically routing to %r",
+                raw,
+                prov,
+                replacement,
+            )
+            return f"{prefix}{replacement}" if raw.lower().startswith(prefix) else replacement
+    return raw
 
 
 def encrypt_api_key(raw: str) -> str:
@@ -58,7 +120,7 @@ async def generate_chat_completion(
     prov = (provider or "").strip().lower()
     if prov not in ALLOWED_BYOK_PROVIDERS:
         raise ValueError(f"Unknown BYOK provider: {provider}")
-    resolved_model = model or DEFAULT_MODELS.get(prov, "")
+    resolved_model = normalize_byok_model(prov, model)
     if not resolved_model:
         raise ValueError(f"Unknown BYOK provider: {provider}")
 
@@ -120,7 +182,7 @@ async def generate_simple_reply(
 ) -> str:
     """Text-completion reply (optionally with tool declarations) via a customer-supplied key."""
     prov = (provider or "").strip().lower()
-    resolved_model = model or DEFAULT_MODELS.get(prov, "")
+    resolved_model = normalize_byok_model(prov, model)
     if not resolved_model or prov not in ALLOWED_BYOK_PROVIDERS:
         raise ValueError(f"Unknown BYOK provider: {provider}")
 

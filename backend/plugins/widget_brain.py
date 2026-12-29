@@ -1427,8 +1427,14 @@ async def run_widget_assistant(
     tools = widget_decls or None
 
     # 5b. Non-Google models route through the owner's own BYOK key with tool-calling parity.
-    # Falls through to Gemini/Gemma on any failure or missing key.
+    # By default (CHATTY_BYOK_FALLBACK_TO_PLATFORM=false), BYOK errors fail closed
+    # instead of silently billing Chatty's platform Google/Vertex account.
+    from app.core.config import BYOK_FALLBACK_TO_PLATFORM
     from app.services.chatty_quota_service import is_builtin_google_model
+    byok_error_reply = (
+        "I'm temporarily unable to connect to the configured AI provider. "
+        "Please try again in a moment, or leave your contact details and our team will get back to you."
+    )
     selected_model = (bot.get("selected_model") or "gemma-4-31b").strip()
     byok_provider = bot.get("byok_provider")
     byok_key_enc = bot.get("byok_api_key_encrypted")
@@ -1438,7 +1444,17 @@ async def run_widget_assistant(
         try:
             byok_api_key = llm_providers.decrypt_api_key(byok_key_enc)
         except Exception:
-            logger.error("BYOK key decryption failed; falling back to Gemini", exc_info=True)
+            logger.error("BYOK key decryption failed for bot %s (provider=%s)", bot_id, byok_provider, exc_info=True)
+            if not BYOK_FALLBACK_TO_PLATFORM:
+                if on_token:
+                    await on_token(byok_error_reply)
+                return {
+                    "reply": byok_error_reply,
+                    "thinking": "",
+                    "sources": [],
+                    "transcript": transcribed_voice or "",
+                    "flow_action": None,
+                }
             use_byok = False
 
     thinking_parts: list[str] = []
@@ -1449,9 +1465,14 @@ async def run_widget_assistant(
     booking_correction_attempted = False
     called_tools_this_turn: set[str] = set()
 
-    # Audio attachments use the low-latency model; ordinary text uses the bot's configured model or default.
+    # Audio attachments use the low-latency model; ordinary text uses the bot's configured
+    # Google model or platform MODEL_NAME (never pass a non-Google BYOK ID to Gemini).
     is_audio_req = bool(media_bytes and media_mime and media_mime.startswith("audio/"))
-    target_model = selected_model if (selected_model and selected_model not in ("gemini", "default")) else MODEL_NAME
+    target_model = (
+        selected_model
+        if (selected_model and is_builtin_google_model(selected_model) and selected_model not in ("gemini", "default"))
+        else MODEL_NAME
+    )
     primary_model = ai_client.resolve_gemini_model(
         os.environ.get("GEMMA_MODEL") if is_audio_req and os.environ.get("GEMMA_MODEL") else target_model
     )
@@ -1513,7 +1534,22 @@ async def run_widget_assistant(
                     session_id=session_id,
                 )
                 if not gen.get("text") and not gen.get("tool_calls"):
-                    logger.warning("BYOK provider returned empty turn; falling back to Gemini")
+                    logger.warning(
+                        "BYOK provider returned empty turn (bot=%s, provider=%s, model=%s)",
+                        bot_id,
+                        byok_provider,
+                        bot.get("byok_model") or selected_model,
+                    )
+                    if not BYOK_FALLBACK_TO_PLATFORM:
+                        if on_token:
+                            await on_token(byok_error_reply)
+                        return {
+                            "reply": byok_error_reply,
+                            "thinking": "\n\n".join(thinking_parts),
+                            "sources": [],
+                            "transcript": transcribed_voice or "",
+                            "flow_action": None,
+                        }
                     use_byok = False
                     gen = await ai_client.chat_stream(
                         model=primary_model,
@@ -1528,7 +1564,24 @@ async def run_widget_assistant(
                         call_type="widget_chat",
                     )
             except Exception:
-                logger.error("BYOK generation failed; falling back to Gemini", exc_info=True)
+                logger.error(
+                    "BYOK generation failed (bot=%s, provider=%s, model=%s); platform_fallback=%s",
+                    bot_id,
+                    byok_provider,
+                    bot.get("byok_model") or selected_model,
+                    BYOK_FALLBACK_TO_PLATFORM,
+                    exc_info=True,
+                )
+                if not BYOK_FALLBACK_TO_PLATFORM:
+                    if on_token:
+                        await on_token(byok_error_reply)
+                    return {
+                        "reply": byok_error_reply,
+                        "thinking": "\n\n".join(thinking_parts),
+                        "sources": [],
+                        "transcript": transcribed_voice or "",
+                        "flow_action": None,
+                    }
                 use_byok = False
                 gen = await ai_client.chat_stream(
                     model=primary_model,
@@ -1750,16 +1803,84 @@ async def run_widget_assistant(
         system_instruction
         + "\n\nYou've already gathered enough data. Reply to the user now with a final answer; do not call any more tools."
     )
-    final = await ai_client.chat_stream(
-        model=primary_model,
-        messages=[{"role": "system", "content": final_system_instruction}] + messages,
-        fallback_models=fallback_models,
-        max_tokens=4096,
-        on_token=stream_live,
-        bot_id=bot_id,
-        session_id=session_id,
-        call_type="widget_chat_final",
-    )
+    if use_byok and byok_api_key:
+        try:
+            final = await llm_providers.generate_chat_completion(
+                provider=byok_provider,
+                api_key=byok_api_key,
+                model=bot.get("byok_model") or selected_model,
+                messages=[{"role": "system", "content": final_system_instruction}] + messages,
+                tools=None,
+                bot_id=bot_id,
+                session_id=session_id,
+            )
+            if not final.get("text"):
+                logger.warning(
+                    "BYOK finalization returned empty turn (bot=%s, provider=%s, model=%s)",
+                    bot_id,
+                    byok_provider,
+                    bot.get("byok_model") or selected_model,
+                )
+                if not BYOK_FALLBACK_TO_PLATFORM:
+                    if on_token:
+                        await on_token(byok_error_reply)
+                    return {
+                        "reply": byok_error_reply,
+                        "thinking": "\n\n".join(thinking_parts),
+                        "sources": [],
+                        "transcript": transcribed_voice or "",
+                        "flow_action": None,
+                    }
+                final = await ai_client.chat_stream(
+                    model=primary_model,
+                    messages=[{"role": "system", "content": final_system_instruction}] + messages,
+                    fallback_models=fallback_models,
+                    max_tokens=4096,
+                    on_token=stream_live,
+                    bot_id=bot_id,
+                    session_id=session_id,
+                    call_type="widget_chat_final",
+                )
+        except Exception:
+            logger.error(
+                "BYOK finalization failed (bot=%s, provider=%s, model=%s); platform_fallback=%s",
+                bot_id,
+                byok_provider,
+                bot.get("byok_model") or selected_model,
+                BYOK_FALLBACK_TO_PLATFORM,
+                exc_info=True,
+            )
+            if not BYOK_FALLBACK_TO_PLATFORM:
+                if on_token:
+                    await on_token(byok_error_reply)
+                return {
+                    "reply": byok_error_reply,
+                    "thinking": "\n\n".join(thinking_parts),
+                    "sources": [],
+                    "transcript": transcribed_voice or "",
+                    "flow_action": None,
+                }
+            final = await ai_client.chat_stream(
+                model=primary_model,
+                messages=[{"role": "system", "content": final_system_instruction}] + messages,
+                fallback_models=fallback_models,
+                max_tokens=4096,
+                on_token=stream_live,
+                bot_id=bot_id,
+                session_id=session_id,
+                call_type="widget_chat_final",
+            )
+    else:
+        final = await ai_client.chat_stream(
+            model=primary_model,
+            messages=[{"role": "system", "content": final_system_instruction}] + messages,
+            fallback_models=fallback_models,
+            max_tokens=4096,
+            on_token=stream_live,
+            bot_id=bot_id,
+            session_id=session_id,
+            call_type="widget_chat_final",
+        )
     reply = final["text"] or _get_localized_fallback(_detect_conversation_language(text, messages))
     if not booking_tool_succeeded and _claims_booking_success(reply):
         reply = (

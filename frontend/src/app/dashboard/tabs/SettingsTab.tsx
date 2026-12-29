@@ -1567,17 +1567,16 @@ export function SettingsTab({
                         { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", hint: "Google Cloud • 3 credits/msg • Next-Gen Preview" },
 
                         // --- OpenAI (BYOK Key Required) ---
-                        { value: "gpt-5-turbo", label: "GPT-5 Turbo", hint: "OpenAI • BYOK • Flagship Model" },
-                        { value: "gpt-4o", label: "GPT-4o (Omni)", hint: "OpenAI • BYOK • Multimodal Intelligence" },
-                        { value: "gpt-4o-mini", label: "GPT-4o Mini", hint: "OpenAI • BYOK • Fast Everyday AI" },
-                        { value: "o3-mini", label: "o3-mini Reasoning", hint: "OpenAI • BYOK • STEM & Logic Reasoning" },
-                        { value: "o1", label: "o1 Deliberation", hint: "OpenAI • BYOK • Deep Analytical Reasoning" },
+                        { value: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "OpenAI • BYOK • Flagship Reasoning & Agentic AI" },
+                        { value: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "OpenAI • BYOK • Balanced Everyday Agentic AI" },
+                        { value: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "OpenAI • BYOK • Fast Multimodal & Natural Writing" },
+                        { value: "gpt-6-luna", label: "GPT-6 Luna", hint: "OpenAI • BYOK • High-Throughput & Cost-Efficient" },
 
                         // --- Anthropic (BYOK Key Required) ---
-                        { value: "claude-3-7-sonnet", label: "Claude 3.7 Sonnet", hint: "Anthropic • BYOK • Hybrid Reasoning & Coding" },
-                        { value: "claude-3-5-sonnet", label: "Claude 3.5 Sonnet", hint: "Anthropic • BYOK • State-of-the-Art Intelligence" },
-                        { value: "claude-3-5-haiku", label: "Claude 3.5 Haiku", hint: "Anthropic • BYOK • Sub-Second Generation" },
-                        { value: "claude-3-opus", label: "Claude 3 Opus", hint: "Anthropic • BYOK • Complex Multi-Step Analysis" },
+                        { value: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "Anthropic • BYOK • Balanced Speed & Intelligence" },
+                        { value: "claude-opus-5-6", label: "Claude Opus 5.6", hint: "Anthropic • BYOK • Flagship Complex Synthesis" },
+                        { value: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "Anthropic • BYOK • Sub-Second High-Volume AI" },
+                        { value: "claude-fable-5-2", label: "Claude Fable 5.2", hint: "Anthropic • BYOK • Top Long-Horizon Reasoning" },
 
                         // --- OpenRouter / Open-Source (BYOK Key Required) ---
                         { value: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B Instruct", hint: "Meta Open SOTA • BYOK OpenRouter" },
@@ -1653,7 +1652,7 @@ export function SettingsTab({
                     let placeholder = "sk-or-...";
 
                     const m = selectedModel.toLowerCase();
-                    if (m.startsWith("gpt-") || m.startsWith("o1") || m.startsWith("o3") || m === "gpt5") {
+                    if (m.startsWith("gpt-") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m === "gpt5") {
                       provider = "openai";
                       label = "OpenAI API key";
                       placeholder = "sk-...";

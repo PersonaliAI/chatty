@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from app.core.clients import supabase
+from app.core.config import GEMINI_FALLBACK_MODELS
 from app.core.db import run_db
 from plugins import ai_client
 
@@ -146,7 +147,7 @@ async def generate_ai_draft_reply(
         resp = await ai_client.chat(
             model=primary_model,
             messages=messages,
-            fallback_models=["gemini/gemini-2.0-flash", "gemini/gemini-1.5-flash"],
+            fallback_models=[ai_client.resolve_gemini_model(m) for m in GEMINI_FALLBACK_MODELS],
             max_attempts=2,
             bot_id=bot_id,
             session_id=session_id,
@@ -212,7 +213,7 @@ async def generate_conversation_summary(
         resp = await ai_client.chat(
             model=primary_model,
             messages=messages,
-            fallback_models=["gemini/gemini-2.0-flash", "gemini/gemini-1.5-flash"],
+            fallback_models=[ai_client.resolve_gemini_model(m) for m in GEMINI_FALLBACK_MODELS],
             max_attempts=2,
             bot_id=bot_id,
             session_id=session_id,

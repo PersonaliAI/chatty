@@ -9,7 +9,7 @@ instead of calling each provider's SDK directly. One call surface means:
     hand-rolled per-provider branch (see the old plugins/llm_providers.py).
 
 Model name convention: callers pass a bare model name (e.g. "gemini-2.5-
-flash", "claude-3-5-sonnet-latest") and resolve_model() prefixes it for
+flash", "claude-sonnet-5-6") and resolve_model() prefixes it for
 LiteLLM based on which provider it belongs to - mirrors the GEMINI_API_KEY
 (AI Studio) vs Vertex AI dual path app/core/clients.py already had.
 """

@@ -835,7 +835,7 @@ def test_ai_client_enforces_timeouts_circuit_breaker_and_nonblocking_usage(monke
     resp = asyncio.run(ai_client.chat(
         model="testprov/m1",
         messages=[{"role": "user", "content": "hi"}],
-        fallback_models=["openai/gpt-4o"],
+        fallback_models=["openai/gpt-6.2-sol"],
         max_attempts=1,
     ))
     assert resp.choices[0].message.content == "fb ok"

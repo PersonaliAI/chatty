@@ -168,15 +168,15 @@ def test_model_credit_multipliers_and_weights():
     assert usage_units_for_message("Hello there", model="gemini-2.5-pro") == 3
 
     # BYOK model requests only consume base credits (1 unit) for Chatty orchestration
-    assert usage_units_for_message("Hello there", model="gpt-5-turbo", is_byok=True) == 1
-    assert usage_units_for_message("Hello there", model="claude-3-7-sonnet", is_byok=True) == 1
+    assert usage_units_for_message("Hello there", model="gpt-6.2-sol", is_byok=True) == 1
+    assert usage_units_for_message("Hello there", model="claude-sonnet-5-6", is_byok=True) == 1
 
     # Builtin Google models classification
     assert is_builtin_google_model("gemma-4-31b") is True
     assert is_builtin_google_model("gemini-3.8-flash") is True
     assert is_builtin_google_model("gemini-3.5-flash") is True
     assert is_builtin_google_model("gemini") is True
-    assert is_builtin_google_model("gpt-5-turbo") is False
-    assert is_builtin_google_model("claude-3-7-sonnet") is False
+    assert is_builtin_google_model("gpt-6.2-sol") is False
+    assert is_builtin_google_model("claude-sonnet-5-6") is False
     assert is_builtin_google_model("meta-llama/llama-3.3-70b-instruct") is False
 

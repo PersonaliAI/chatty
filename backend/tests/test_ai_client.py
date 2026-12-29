@@ -59,8 +59,8 @@ def test_resolve_gemini_model_passes_through_already_prefixed_names(monkeypatch)
 
 
 def test_resolve_byok_model_prefixes_by_provider():
-    assert ai_client.resolve_byok_model("openai", "gpt-4o") == "openai/gpt-4o"
-    assert ai_client.resolve_byok_model("anthropic", "claude-3-5-sonnet-latest") == "anthropic/claude-3-5-sonnet-latest"
+    assert ai_client.resolve_byok_model("openai", "gpt-6.2-sol") == "openai/gpt-6.2-sol"
+    assert ai_client.resolve_byok_model("anthropic", "claude-sonnet-5-6") == "anthropic/claude-sonnet-5-6"
     assert ai_client.resolve_byok_model("openrouter", "mistralai/mistral-large") == "openrouter/mistralai/mistral-large"
 
 

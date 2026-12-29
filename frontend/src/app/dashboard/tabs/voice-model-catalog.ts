@@ -10,7 +10,10 @@ export type VoiceModelOption = {
 const retired = new Set([
   'deepseek-ai/deepseek-v3', 'deepseek-ai/deepseek-v3.1', 'deepseek-ai/deepseek-v3.2',
   'google/gemini-2.0-flash', 'google/gemini-2.0-flash-lite', 'google/gemini-3-pro-preview',
+  'openai/gpt-5', 'openai/gpt-5-mini', 'openai/gpt-5-nano',
   'openai/gpt-5.1-chat-latest', 'openai/gpt-5.2-chat-latest', 'openai/gpt-5.3-chat-latest',
+  'gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gemini-1.5-pro', 'gemini-2.0-flash-001',
+  'gemini-2.0-flash-lite-preview-02-05', 'gemini-2.0-pro-exp-02-05',
   'xai/grok-4-1-fast-non-reasoning', 'xai/grok-4-1-fast-reasoning',
   'moonshotai/kimi-k2-instruct', 'moonshotai/kimi-k2.5',
   'cartesia/sonic', 'deepgram/aura', 'inworld/inworld-tts-1', 'inworld/inworld-tts-1-max',
@@ -20,6 +23,9 @@ const retired = new Set([
 const deprecated = new Set([
   'deepseek-ai/deepseek-v4-pro', 'google/gemini-2.5-flash', 'google/gemini-2.5-flash-lite',
   'google/gemini-2.5-pro', 'moonshotai/kimi-k2.6',
+  'openai/gpt-4o', 'openai/gpt-4o-mini', 'openai/gpt-4.1', 'openai/gpt-4.1-mini', 'openai/gpt-4.1-nano',
+  'gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini',
+  'gpt-4o-mini-tts', 'tts-1', 'tts-1-hd',
   'cartesia/sonic-2', 'cartesia/sonic-3-2025-10-27', 'cartesia/sonic-turbo',
   'fishaudio/s2.1-pro-free', 'rime/mist', 'rime/mistv2',
   'speechmatics/enhanced', 'speechmatics/standard',
@@ -84,7 +90,7 @@ export const LIVEKIT_INFERENCE_MODELS: Record<VoiceModelKind, VoiceModelOption[]
  * from the STT → LLM → TTS pipeline and require the corresponding BYOK key. */
 export const REALTIME_MODELS: Record<string, VoiceModelOption[]> = {
   google: ids(['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-3.1-flash-live-preview', 'gemini-live-2.5-flash-native-audio', 'gemini-2.5-flash-native-audio-preview-12-2025'], 'Google Gemini Live'),
-  openai: ids(['gpt-live-1'], 'OpenAI GPT-Live'),
+  openai: ids(['gpt-live-1.2', 'gpt-live-1', 'gpt-realtime-2.1'], 'OpenAI GPT-Live'),
   azure: ids(['gpt-realtime', 'gpt-4.1', 'phi4-mm-realtime'], 'Azure Voice Live'),
   aws: ids(['amazon.nova-2-5-sonic', 'amazon.nova-2-sonic-v1:0', 'amazon.nova-sonic-v1:0'], 'Amazon Nova Sonic'),
   nvidia: ids(['personaplex'], 'NVIDIA PersonaPlex'),
@@ -106,13 +112,13 @@ export const REALTIME_PROVIDER_OPTIONS = [
 
 export const DIRECT_MODELS: Record<string, Record<VoiceModelKind, VoiceModelOption[]>> = {
   google: {
-    llm: ids(['gemini-3.5-flash', 'gemini-3-pro-preview', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-pro-preview-05-06', 'gemini-2.5-flash-preview-04-17', 'gemini-2.5-flash-preview-05-20', 'gemini-2.0-flash-001', 'gemini-2.0-flash-lite-preview-02-05', 'gemini-2.0-pro-exp-02-05', 'gemini-1.5-pro'], 'Google Vertex AI'),
+    llm: ids(['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-pro-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'], 'Google Vertex AI'),
     stt: ids(['chirp_3', 'latest_long', 'latest_short'], 'Google Cloud Speech'),
     tts: ids(['gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-tts', 'gemini-2.5-flash-lite-preview-tts', 'gemini-2.5-pro-tts'], 'Google Vertex AI'),
   },
   openai: {
-    llm: ids(['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4o-mini', 'gpt-5', 'gpt-5-mini', 'gpt-5.1', 'gpt-5.2', 'gpt-5.5'], 'OpenAI BYOK'),
-    stt: ids(['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], 'OpenAI BYOK'),
+    llm: ids(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4'], 'OpenAI BYOK'),
+    stt: ids(['gpt-transcribe', 'gpt-live-transcribe', 'gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'], 'OpenAI BYOK'),
     tts: ids(['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'], 'OpenAI BYOK'),
   },
   deepgram: { llm: [], stt: ids(['nova-3', 'nova-2', 'flux-general-en', 'flux-general-multi'], 'Deepgram BYOK'), tts: ids(['aura-2-thalia-en', 'aura-2-apollo-en', 'aura-2-athena-en'], 'Deepgram BYOK') },
@@ -121,8 +127,8 @@ export const DIRECT_MODELS: Record<string, Record<VoiceModelKind, VoiceModelOpti
   soniox: { llm: [], stt: ids(['stt-async-v3', 'stt-rt-v3'], 'Soniox BYOK'), tts: [] },
   elevenlabs: { llm: [], stt: ids(['scribe_v2_realtime'], 'ElevenLabs BYOK'), tts: ids(['eleven_turbo_v2_5', 'eleven_multilingual_v2', 'eleven_v3'], 'ElevenLabs BYOK') },
   fishaudio: { llm: [], stt: [], tts: ids(['s2.1-pro', 's2.1-pro-free', 's2-pro'], 'Fish Audio BYOK') },
-  anthropic: { llm: ids(['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'], 'Anthropic BYOK'), stt: [], tts: [] },
-  openrouter: { llm: ids(['openai/gpt-5', 'google/gemini-3.8-flash', 'anthropic/claude-sonnet-4-5', 'deepseek-ai/deepseek-v4.1-flash'], 'OpenRouter BYOK'), stt: [], tts: [] },
+  anthropic: { llm: ids(['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-sonnet-4-6', 'claude-haiku-4-5'], 'Anthropic BYOK'), stt: [], tts: [] },
+  openrouter: { llm: ids(['openai/gpt-6.2-sol', 'google/gemini-3.8-flash', 'anthropic/claude-sonnet-5-6', 'deepseek-ai/deepseek-v4.1-flash'], 'OpenRouter BYOK'), stt: [], tts: [] },
 };
 
 export const PROVIDER_OPTIONS: Record<VoiceModelKind, { value: string; label: string; hint: string }[]> = {

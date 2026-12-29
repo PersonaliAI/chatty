@@ -69,6 +69,13 @@ def require_function_secret() -> str:
 CHATTY_ENFORCE_AI_QUOTAS = os.environ.get("CHATTY_ENFORCE_AI_QUOTAS", "true").strip().lower() in {
     "1", "true", "yes", "on"
 }
+# Fail closed on customer BYOK errors by default so a broken/retired customer
+# key or model never silently bills the platform's own Google/Vertex account.
+# Operators who explicitly want BYOK failures to fall back to platform Gemini
+# may set CHATTY_BYOK_FALLBACK_TO_PLATFORM=true.
+BYOK_FALLBACK_TO_PLATFORM = os.environ.get("CHATTY_BYOK_FALLBACK_TO_PLATFORM", "false").strip().lower() in {
+    "1", "true", "yes", "on"
+}
 # Polar.sh Platform Billing (Primary SaaS Subscription Gateway)
 POLAR_ACCESS_TOKEN = os.environ.get("POLAR_ACCESS_TOKEN", "").strip()
 POLAR_WEBHOOK_SECRET = os.environ.get("POLAR_WEBHOOK_SECRET", "").strip()
@@ -215,8 +222,8 @@ USE_VERTEX_AI = (
 GEMINI_FALLBACK_MODELS: list[str] = [
     m.strip() for m in os.environ.get(
         "KIN_FALLBACK_MODELS",
-        # Prioritize flash-lite and flash models with valid Gemini endpoints
-        "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-1.5-flash",
+        # Prioritize active Flash-Lite, Flash, and Gemma 4 models (gemini-1.5-flash is retired)
+        "gemini-2.5-flash-lite,gemini-2.5-flash,gemma-4-31b-it",
     ).split(",") if m.strip()
 ]
 # Back-compat: some call sites/log messages still refer to a single fallback name.
