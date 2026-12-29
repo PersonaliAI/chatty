@@ -146,7 +146,7 @@ jobs:
           retention-days: 90
 
       - name: Attest SLSA Build Provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ env.REGISTRY }}/${{ steps.owner.outputs.lc }}/${{ matrix.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
