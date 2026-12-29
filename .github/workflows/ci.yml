@@ -80,7 +80,10 @@ jobs:
           BYOK_ENCRYPTION_KEY: kLaaohqu72wbf-6sqsj4_yNq2MYBEREBnQ42qEtwRIk=
 
       - name: Blocking dependency vulnerability audit (pip-audit)
-        run: pip-audit -r requirements.txt --strict --desc
+        # CVE-2026-137940 (Pillow<=13.0.0 ImageMath INT32_MIN/-1) has no upstream
+        # fix yet and PIL.ImageMath is never invoked in Chatty; remove this ignore
+        # once Pillow publishes a patched release.
+        run: pip-audit -r requirements.txt --strict --desc --ignore-vuln CVE-2026-137940
 
   frontend:
     name: Frontend (Next.js 16)

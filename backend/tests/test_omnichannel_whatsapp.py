@@ -658,7 +658,7 @@ def test_widget_reschedule_dispatches_whatsapp_notice(monkeypatch):
         assert args["phone"] == "15554443322"
         assert args["attendee_email"] == "taylor@example.com"
         assert args["attendee_name"] == "Taylor Swift"
-        assert "2026" in args["formatted_time"]
+        assert str(target_day.year) in args["formatted_time"]
 
 
 def test_widget_cancel_dispatches_whatsapp_notice(monkeypatch):
